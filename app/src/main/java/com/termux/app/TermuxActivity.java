@@ -551,19 +551,23 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
                 boolean effectivePressEnter = pressEnter || textToSend.isEmpty();
 
                 boolean[] latch = mComposerKeysController != null ?
-                    mComposerKeysController.consumeLatch() : new boolean[]{false, false};
+                    mComposerKeysController.consumeLatch() : new boolean[]{false, false, false};
+                boolean shiftLatched = latch.length > 2 && latch[2];
                 if (latch[0] || latch[1]) {
                     if (textToSend.isEmpty()) {
                         if (effectivePressEnter)
-                            mComposerKeysController.dispatchKey("ENTER", latch[0], latch[1]);
+                            mComposerKeysController.dispatchKey("ENTER", latch[0], latch[1], shiftLatched);
                     } else {
                         mComposerKeysController.dispatchKey(
-                            String.valueOf(textToSend.charAt(0)), latch[0], latch[1]);
+                            String.valueOf(textToSend.charAt(0)), latch[0], latch[1], shiftLatched);
                         String rest = textToSend.substring(1);
                         if (!rest.isEmpty() || effectivePressEnter)
                             session.write(rest + (effectivePressEnter ? "\r" : ""));
                     }
                 } else {
+                    if (shiftLatched && !textToSend.isEmpty())
+                        textToSend = mComposerKeysController.applyShiftTransform(textToSend.charAt(0)) +
+                            textToSend.substring(1);
                     session.write(effectivePressEnter ? textToSend + "\r" : textToSend);
                 }
             } else {

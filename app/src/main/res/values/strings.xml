@@ -55,8 +55,7 @@
     <string name="action_toggle_soft_keyboard">Keyboard</string>
     <string name="action_send">Send</string>
     <string name="hint_composer_input">Type a command…</string>
-    <string name="action_more_keys">More keys</string>
-    <string name="action_hide_keys">Hide extra keys</string>
+    <string name="action_open_sessions">Sessions</string>
     <string name="hint_long_press_send">Hold ↑ to type only</string>
 
 
