@@ -142,6 +142,11 @@ git commit -m "Added: Add first-launch bootstrap setup sheet with file picker"
 - [ ] **Step 1: Push branch and open PR**
 
 Branch `cove-local-bootstrap` off `master`; cherry-pick/branch-include the design doc commit. PR title: `Added: Accept local patched bootstrap at first launch`. Body must disclose: embedded fallback leaves packages broken; patched zip is user-supplied (no in-app checksum pinning in v1); next step is the cove-packages proper rebuild.
+- [ ] **Step 1b: CI patched-bootstrap step (added by user)**
+
+In `.github/workflows/debug_build.yml` after the Build APKs step: download the latest `bootstrap-aarch64.zip` release asset from `termux/termux-packages` (GitHub API `repos/termux/termux-packages/releases/latest`, asset name match), run
+`python3 scripts/patch-cove-bootstrap.py <stock> bootstrap-aarch64-cove.zip`,
+and upload it as artifact `${APK_BASENAME_PREFIX}_bootstrap-cove` next to the APK artifacts. Mirror in `attach_debug_apks_to_release.yml`: patch the same way and attach `bootstrap-aarch64-cove.zip` via the existing `hub release edit -a` list. The patched zip follows the picker flow; the embedded stock zip remains the fallback.
 - [ ] **Step 2: CI green, then merge**
 
 Run: `gh pr checks <N> --repo dunecache/termux-app --watch` → all pass, else stop and report first `error:` line. Then `gh pr merge <N> --repo dunecache/termux-app --merge`.

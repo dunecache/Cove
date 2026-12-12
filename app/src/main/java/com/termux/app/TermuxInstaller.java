@@ -25,12 +25,17 @@ import com.termux.shared.termux.shell.command.environment.TermuxShellEnvironment
 
 import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStreamReader;
 import java.util.ArrayList;
+import java.util.Enumeration;
 import java.util.List;
 import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 import java.util.zip.ZipInputStream;
 
 import static com.termux.shared.termux.TermuxConstants.TERMUX_PREFIX_DIR;
@@ -375,7 +380,54 @@ final class TermuxInstaller {
         return FileUtils.createDirectoryFile(directory.getAbsolutePath());
     }
 
-    public static byte[] loadZipBytes() {
+    /** The app-private file a user-picked local bootstrap zip is copied to. */
+    public static File getLocalBootstrapZipFile(Context context) {
+        return new File(context.getFilesDir(), "bootstrap-cove.zip");
+    }
+
+    /** Whether an install is pending (prefix absent or present-but-empty). */
+    public static boolean isBootstrapInstallNeeded() {
+        if (!FileUtils.directoryFileExists(TERMUX_PREFIX_DIR_PATH, true))
+            return true;
+        return TermuxFileUtils.isTermuxPrefixDirectoryEmpty();
+    }
+
+    /** Sanity-check that a file looks like a Termux bootstrap archive. */
+    public static boolean isBootstrapArchive(File zipFile) {
+        if (zipFile == null || !zipFile.isFile()) return false;
+        boolean hasSymlinks = false;
+        boolean hasBash = false;
+        try (ZipFile zip = new ZipFile(zipFile)) {
+            Enumeration<? extends ZipEntry> entries = zip.entries();
+            while (entries.hasMoreElements()) {
+                String name = entries.nextElement().getName();
+                if (name.equals("SYMLINKS.txt") || name.endsWith("/SYMLINKS.txt"))
+                    hasSymlinks = true;
+                else if (name.equals("bin/bash") || name.endsWith("/bin/bash"))
+                    hasBash = true;
+                if (hasSymlinks && hasBash) return true;
+            }
+        } catch (IOException | RuntimeException e) {
+            return false;
+        }
+        return false;
+    }
+
+    public static byte[] loadZipBytes(Context context) {
+        File localZip = getLocalBootstrapZipFile(context);
+        if (localZip.isFile() && localZip.length() > 0) {
+            try (FileInputStream input = new FileInputStream(localZip);
+                 ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+                byte[] buffer = new byte[8192];
+                int read;
+                while ((read = input.read(buffer)) != -1)
+                    output.write(buffer, 0, read);
+                Logger.logInfo(LOG_TAG, "Loading local bootstrap zip: " + localZip.getAbsolutePath());
+                return output.toByteArray();
+            } catch (IOException e) {
+                Logger.logError(LOG_TAG, "Failed to read local bootstrap zip, falling back to embedded: " + e);
+            }
+        }
         // Only load the shared library when necessary to save memory usage.
         System.loadLibrary("termux-bootstrap");
         return getZip();
