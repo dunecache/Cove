@@ -59,8 +59,6 @@
     <string name="action_hide_keys">Hide extra keys</string>
     <string name="hint_long_press_send">Hold ↑ to type only</string>
 
-    <string name="msg_enabling_terminal_toolbar">Enabling Terminal Toolbar</string>
-    <string name="msg_disabling_terminal_toolbar">Disabling Terminal Toolbar</string>
 
 
 

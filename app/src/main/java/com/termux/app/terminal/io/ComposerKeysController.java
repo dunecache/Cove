@@ -10,6 +10,7 @@ import androidx.core.content.res.ResourcesCompat;
 
 import com.termux.R;
 import com.termux.app.TermuxActivity;
+import com.termux.shared.termux.extrakeys.SpecialButton;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -172,6 +173,35 @@ public class ComposerKeysController {
 
     public boolean hasLatch() {
         return mCtrlLatched || mAltLatched;
+    }
+
+    /**
+     * Read a special-button latch for virtual-key handling in the terminal
+     * view client, replacing the old extra-keys view state. Only CTRL and
+     * ALT exist on this row; SHIFT/FN always read inactive.
+     * If {@code autoSetInactive} is true, an active latch is cleared
+     * (one-shot), matching the old extra-keys read semantics.
+     */
+    public boolean readSpecialButton(SpecialButton specialButton, boolean autoSetInactive) {
+        boolean active;
+        switch (specialButton) {
+            case CTRL:
+                active = mCtrlLatched;
+                if (active && autoSetInactive) {
+                    mCtrlLatched = false;
+                    updateLatchButton(mCtrlButton, false);
+                }
+                return active;
+            case ALT:
+                active = mAltLatched;
+                if (active && autoSetInactive) {
+                    mAltLatched = false;
+                    updateLatchButton(mAltButton, false);
+                }
+                return active;
+            default:
+                return false;
+        }
     }
 
     /** Returns {ctrl, alt} latch state and clears it, restyling the latch buttons. */
