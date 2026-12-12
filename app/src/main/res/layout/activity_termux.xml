@@ -105,6 +105,18 @@
             android:paddingTop="6dp"
             android:paddingBottom="6dp">
 
+            <TextView
+                android:id="@+id/composer_send_hint"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="4dp"
+                android:fontFamily="@font/qt_plus_jakarta_sans"
+                android:gravity="end"
+                android:paddingEnd="4dp"
+                android:text="@string/hint_long_press_send"
+                android:textColor="@color/qt_mute"
+                android:textSize="11sp" />
+
             <LinearLayout
                 android:id="@+id/composer_container"
                 android:layout_width="match_parent"

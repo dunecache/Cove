@@ -17,6 +17,7 @@ import android.view.ContextMenu.ContextMenuInfo;
 import android.view.Gravity;
 import android.view.Menu;
 import android.view.MenuItem;
+import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
@@ -542,8 +543,16 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         });
 
         final ImageButton composerSendButton = findViewById(R.id.composer_send_button);
-        if (composerSendButton != null)
+        if (composerSendButton != null) {
             composerSendButton.setOnClickListener(v -> sendComposerText(true));
+            composerSendButton.setOnLongClickListener(v -> {
+                v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                sendComposerText(false);
+                final View sendHint = findViewById(R.id.composer_send_hint);
+                if (sendHint != null) sendHint.setVisibility(View.GONE);
+                return true;
+            });
+        }
 
         mComposerKeysController = new ComposerKeysController(this, composerInput);
     }
