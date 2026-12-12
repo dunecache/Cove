@@ -93,7 +93,7 @@ public class ComposerKeysController {
     };
 
     private static final long FAN_HOLD_MS = 300;
-    private static final long REPEAT_INITIAL_MS = 400;
+    private static final long REPEAT_INITIAL_MS = 300;
     private static final long REPEAT_MS = 80;
 
     private final TermuxActivity mActivity;
@@ -122,6 +122,8 @@ public class ComposerKeysController {
     private float mAnchorCenterX;
     private float mAnchorCenterY;
     private int mFanGhostWidthPx;
+    private int mFanPointerId = -1;
+    private boolean mFanTouchActive;
 
     private final Runnable mPendingFanRunnable = () -> {
         if (mFanButton != null && mFanDef != null && !mFanPendingCancelled)
@@ -131,6 +133,7 @@ public class ComposerKeysController {
     // Auto-repeat state.
     private KeyDef mRepeatDef;
     private boolean mRepeatFired;
+    private int mRepeatPointerId = -1;
     private final Runnable mRepeatRunnable = new Runnable() {
         @Override
         public void run() {
@@ -195,8 +198,12 @@ public class ComposerKeysController {
                 button.setCompoundDrawablePadding(Math.round(2 * button.getResources()
                     .getDisplayMetrics().density));
             }
+            // Click fallback for accessibility (TalkBack/switch/D-pad activation);
+            // the touch listener consumes real touches so this never double-fires.
+            button.setOnClickListener(v -> performKeyAction(def, null));
             button.setOnTouchListener((v, event) -> onFanTouch(def, button, event));
         } else if (def.mRepeat) {
+            button.setOnClickListener(v -> performKeyAction(def, null));
             button.setOnTouchListener((v, event) -> onRepeatTouch(def, button, event));
         } else if (def.mType == KeyType.MENU) {
             button.setOnClickListener(v -> mActivity.getDrawer().openDrawer(Gravity.LEFT));
@@ -301,32 +308,32 @@ public class ComposerKeysController {
      * cleared (one-shot), matching the old extra-keys read semantics.
      */
     public boolean readSpecialButton(SpecialButton specialButton, boolean autoSetInactive) {
-        boolean active;
-        switch (specialButton) {
-            case CTRL:
-                active = mCtrlLatched;
-                if (active && autoSetInactive) {
-                    mCtrlLatched = false;
-                    updateLatchButton(mCtrlButton, false);
-                }
-                return active;
-            case ALT:
-                active = mAltLatched;
-                if (active && autoSetInactive) {
-                    mAltLatched = false;
-                    updateLatchButton(mAltButton, false);
-                }
-                return active;
-            case SHIFT:
-                active = mShiftLatched;
-                if (active && autoSetInactive) {
-                    mShiftLatched = false;
-                    updateLatchButton(mShiftButton, false);
-                }
-                return active;
-            default:
-                return false;
+        // SpecialButton is a class with singleton instances, not an enum.
+        if (specialButton == SpecialButton.CTRL) {
+            boolean active = mCtrlLatched;
+            if (active && autoSetInactive) {
+                mCtrlLatched = false;
+                updateLatchButton(mCtrlButton, false);
+            }
+            return active;
         }
+        if (specialButton == SpecialButton.ALT) {
+            boolean active = mAltLatched;
+            if (active && autoSetInactive) {
+                mAltLatched = false;
+                updateLatchButton(mAltButton, false);
+            }
+            return active;
+        }
+        if (specialButton == SpecialButton.SHIFT) {
+            boolean active = mShiftLatched;
+            if (active && autoSetInactive) {
+                mShiftLatched = false;
+                updateLatchButton(mShiftButton, false);
+            }
+            return active;
+        }
+        return false;
     }
 
     public void dispatchKey(String key, boolean ctrlDown, boolean altDown, boolean shiftDown) {
@@ -355,12 +362,19 @@ public class ComposerKeysController {
     // ---- flick fan ---------------------------------------------------
 
     private boolean onFanTouch(KeyDef def, Button button, MotionEvent event) {
-        if (event.getPointerCount() > 1) return true;
-
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
+                if (mFanTouchActive) return true;
+                if (mFanOpen && mFanPersistent) {
+                    // Tapping the anchor again closes a persistent fan.
+                    cancelActiveTouches();
+                    return true;
+                }
+                mHandler.removeCallbacks(mPendingFanRunnable);
                 mFanDef = def;
                 mFanButton = button;
+                mFanTouchActive = true;
+                mFanPointerId = event.getPointerId(0);
                 int[] downLoc = new int[2];
                 button.getLocationOnScreen(downLoc);
                 mAnchorCenterX = downLoc[0] + button.getWidth() / 2f;
@@ -373,6 +387,7 @@ public class ComposerKeysController {
                 mHandler.postDelayed(mPendingFanRunnable, FAN_HOLD_MS);
                 return true;
             case MotionEvent.ACTION_MOVE:
+                if (!mFanTouchActive) return true;
                 if (!mFanOpen) {
                     if (Math.abs(event.getRawY() - mAnchorCenterY) > dp(48) ||
                         Math.abs(event.getRawX() - mAnchorCenterX) > dp(48)) {
@@ -393,37 +408,50 @@ public class ComposerKeysController {
                 updateFanSelection(dy < -threshold ? 1 : dy > threshold ? -1 : 0);
                 return true;
             case MotionEvent.ACTION_UP:
-                mHandler.removeCallbacks(mPendingFanRunnable);
-                restoreFanButtonBackground();
-                if (mFanOpen) {
-                    if (!mFanPersistent) {
-                        if (!mFanCancelled) {
-                            if (mFanSelection == 1 && def.mUpVariant != 0) {
-                                button.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
-                                performKeyAction(def, def.mUpVariant);
-                            } else if (mFanSelection == -1 && def.mDownVariant != 0) {
-                                button.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
-                                performKeyAction(def, def.mDownVariant);
-                            } else {
-                                performKeyAction(def, null);
-                            }
-                        }
-                        dismissFan();
-                    }
-                } else if (!mFanPendingCancelled) {
-                    performKeyAction(def, null);
-                }
-                mFanDef = null;
-                mFanButton = null;
+            case MotionEvent.ACTION_POINTER_UP:
+                if (!mFanTouchActive ||
+                    event.getPointerId(event.getActionIndex()) != mFanPointerId)
+                    return true;
+                finishFanTouch(def, button, false);
                 return true;
             case MotionEvent.ACTION_CANCEL:
             default:
-                mHandler.removeCallbacks(mPendingFanRunnable);
-                restoreFanButtonBackground();
-                dismissFan();
-                mFanDef = null;
-                mFanButton = null;
+                if (mFanTouchActive) finishFanTouch(def, button, true);
                 return true;
+        }
+    }
+
+    private void finishFanTouch(KeyDef def, Button button, boolean systemCancel) {
+        mHandler.removeCallbacks(mPendingFanRunnable);
+        restoreFanButtonBackground();
+        mFanTouchActive = false;
+        mFanPointerId = -1;
+        if (systemCancel) {
+            dismissFan();
+        } else if (mFanOpen) {
+            if (!mFanPersistent) {
+                if (!mFanCancelled) {
+                    if (mFanSelection == 1 && def.mUpVariant != 0) {
+                        button.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                        performKeyAction(def, def.mUpVariant);
+                    } else if (mFanSelection == -1 && def.mDownVariant != 0) {
+                        button.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                        performKeyAction(def, def.mDownVariant);
+                    } else {
+                        performKeyAction(def, null);
+                    }
+                }
+                dismissFan();
+            }
+            // Persistent fan stays open for ghost taps; def/button retained
+            // until a ghost is tapped or the fan is cancelled.
+            return;
+        } else if (!mFanPendingCancelled) {
+            performKeyAction(def, null);
+        }
+        if (!mFanOpen) {
+            mFanDef = null;
+            mFanButton = null;
         }
     }
 
@@ -480,13 +508,21 @@ public class ComposerKeysController {
         if (mFanPersistent) {
             if (def.mUpVariant != 0)
                 mTopGhost.setOnClickListener(v -> {
+                    restoreFanButtonBackground();
+                    mFanPendingCancelled = true;
                     performKeyAction(def, def.mUpVariant);
                     dismissFan();
+                    mFanDef = null;
+                    mFanButton = null;
                 });
             if (def.mDownVariant != 0)
                 mBottomGhost.setOnClickListener(v -> {
+                    restoreFanButtonBackground();
+                    mFanPendingCancelled = true;
                     performKeyAction(def, def.mDownVariant);
                     dismissFan();
+                    mFanDef = null;
+                    mFanButton = null;
                 });
         }
     }
@@ -564,30 +600,82 @@ public class ComposerKeysController {
     // ---- auto-repeat ---------------------------------------------------
 
     private boolean onRepeatTouch(KeyDef def, Button button, MotionEvent event) {
-        if (event.getPointerCount() > 1) return true;
-
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
+                if (mRepeatPointerId != -1) return true;
+                mHandler.removeCallbacks(mRepeatRunnable);
                 mRepeatDef = def;
                 mRepeatFired = false;
+                mRepeatPointerId = event.getPointerId(0);
                 button.setBackgroundResource(R.drawable.qt_keys_background_pressed);
                 mHandler.postDelayed(mRepeatRunnable, REPEAT_INITIAL_MS);
                 return true;
             case MotionEvent.ACTION_UP:
-                mHandler.removeCallbacks(mRepeatRunnable);
-                button.setBackgroundResource(R.drawable.qt_keys_background_selector);
-                mRepeatDef = null;
-                if (!mRepeatFired) performKeyAction(def, null);
+            case MotionEvent.ACTION_POINTER_UP:
+                if (event.getPointerId(event.getActionIndex()) != mRepeatPointerId)
+                    return true;
+                finishRepeatTouch(def, button, true);
                 return true;
             case MotionEvent.ACTION_MOVE:
                 // Keep repeating through finger jitter while held.
                 return true;
             case MotionEvent.ACTION_CANCEL:
             default:
-                mHandler.removeCallbacks(mRepeatRunnable);
-                button.setBackgroundResource(R.drawable.qt_keys_background_selector);
-                mRepeatDef = null;
+                finishRepeatTouch(def, button, false);
                 return true;
         }
+    }
+
+    private void finishRepeatTouch(KeyDef def, Button button, boolean commitTap) {
+        mHandler.removeCallbacks(mRepeatRunnable);
+        button.setBackgroundResource(R.drawable.qt_keys_background_selector);
+        mRepeatPointerId = -1;
+        mRepeatDef = null;
+        if (commitTap && !mRepeatFired) performKeyAction(def, null);
+        mRepeatFired = false;
+    }
+
+    // ---- lifecycle -----------------------------------------------------
+
+    public boolean isFanOpen() {
+        return mFanOpen;
+    }
+
+    /** Cancel any pending fan/repeat and dismiss the fan popup. Safe to call anytime. */
+    public void cancelActiveTouches() {
+        mHandler.removeCallbacks(mPendingFanRunnable);
+        mHandler.removeCallbacks(mRepeatRunnable);
+        restoreFanButtonBackground();
+        dismissFan();
+        mFanDef = null;
+        mFanButton = null;
+        mFanTouchActive = false;
+        mFanPointerId = -1;
+        mFanPendingCancelled = false;
+        mRepeatDef = null;
+        mRepeatPointerId = -1;
+        mRepeatFired = false;
+    }
+
+    /**
+     * For a persistent fan, dismiss it when a touch lands outside both
+     * ghost pills. Returns true if the fan was dismissed by this event.
+     * Ghost taps go to the popup window and never reach the activity.
+     */
+    public boolean dismissFanIfOutsideTouch(MotionEvent event) {
+        if (!mFanOpen || !mFanPersistent) return false;
+        float x = event.getRawX();
+        float y = event.getRawY();
+        TextView[] ghosts = new TextView[]{mTopGhost, mBottomGhost};
+        for (TextView ghost : ghosts) {
+            if (ghost == null) continue;
+            int[] loc = new int[2];
+            ghost.getLocationOnScreen(loc);
+            if (x >= loc[0] && x <= loc[0] + ghost.getWidth() &&
+                y >= loc[1] && y <= loc[1] + ghost.getHeight())
+                return false;
+        }
+        cancelActiveTouches();
+        return true;
     }
 }

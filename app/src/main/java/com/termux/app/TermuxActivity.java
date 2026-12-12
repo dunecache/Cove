@@ -18,6 +18,7 @@ import android.view.Gravity;
 import android.view.Menu;
 import android.view.MenuItem;
 import android.view.HapticFeedbackConstants;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.EditText;
@@ -333,6 +334,9 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         if (mTermuxTerminalViewClient != null)
             mTermuxTerminalViewClient.onStop();
 
+        if (mComposerKeysController != null)
+            mComposerKeysController.cancelActiveTouches();
+
         removeTermuxActivityRootViewGlobalLayoutListener();
 
         unregisterTermuxActivityBroadcastReceiver();
@@ -346,6 +350,9 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         Logger.logDebug(LOG_TAG, "onDestroy");
 
         if (mIsInvalidState) return;
+
+        if (mComposerKeysController != null)
+            mComposerKeysController.cancelActiveTouches();
 
         if (mTermuxService != null) {
             // Do not leave service and session clients with references to activity.
@@ -607,10 +614,19 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
 
 
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent event) {
+        if (mComposerKeysController != null)
+            mComposerKeysController.dismissFanIfOutsideTouch(event);
+        return super.dispatchTouchEvent(event);
+    }
+
     @SuppressLint("RtlHardcoded")
     @Override
     public void onBackPressed() {
-        if (getDrawer().isDrawerOpen(Gravity.LEFT)) {
+        if (mComposerKeysController != null && mComposerKeysController.isFanOpen()) {
+            mComposerKeysController.cancelActiveTouches();
+        } else if (getDrawer().isDrawerOpen(Gravity.LEFT)) {
             getDrawer().closeDrawers();
         } else {
             finishActivityIfNotFinishing();

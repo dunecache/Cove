@@ -19,7 +19,7 @@ public class FullScreenWorkAround {
     private int mUsableHeightPrevious;
     private final ViewGroup.LayoutParams mViewGroupLayoutParams;
 
-    private final int mNavBarHeight;
+    private final TermuxActivity mActivity;
 
 
     public static void apply(TermuxActivity activity) {
@@ -30,7 +30,7 @@ public class FullScreenWorkAround {
         ViewGroup content = activity.findViewById(android.R.id.content);
         mChildOfContent = content.getChildAt(0);
         mViewGroupLayoutParams = mChildOfContent.getLayoutParams();
-        mNavBarHeight = activity.getNavBarHeight();
+        mActivity = activity;
         mChildOfContent.getViewTreeObserver().addOnGlobalLayoutListener(this::possiblyResizeChildOfContent);
     }
 
@@ -55,7 +55,8 @@ public class FullScreenWorkAround {
     }
 
     private int getNavBarHeight() {
-        return mNavBarHeight;
+        // Read dynamically: may be applied before the first insets are delivered.
+        return mActivity.getNavBarHeight();
     }
 
     private int computeUsableHeight() {
