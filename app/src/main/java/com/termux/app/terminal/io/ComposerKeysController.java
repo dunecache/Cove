@@ -132,6 +132,7 @@ public class ComposerKeysController {
 
     // Auto-repeat state.
     private KeyDef mRepeatDef;
+    private Button mRepeatButton;
     private boolean mRepeatFired;
     private int mRepeatPointerId = -1;
     private final Runnable mRepeatRunnable = new Runnable() {
@@ -442,10 +443,11 @@ public class ComposerKeysController {
                     }
                 }
                 dismissFan();
+            } else {
+                // Persistent fan stays open for ghost taps; def/button retained
+                // until a ghost is tapped or the fan is cancelled.
+                return;
             }
-            // Persistent fan stays open for ghost taps; def/button retained
-            // until a ghost is tapped or the fan is cancelled.
-            return;
         } else if (!mFanPendingCancelled) {
             performKeyAction(def, null);
         }
@@ -605,6 +607,7 @@ public class ComposerKeysController {
                 if (mRepeatPointerId != -1) return true;
                 mHandler.removeCallbacks(mRepeatRunnable);
                 mRepeatDef = def;
+                mRepeatButton = button;
                 mRepeatFired = false;
                 mRepeatPointerId = event.getPointerId(0);
                 button.setBackgroundResource(R.drawable.qt_keys_background_pressed);
@@ -631,6 +634,7 @@ public class ComposerKeysController {
         button.setBackgroundResource(R.drawable.qt_keys_background_selector);
         mRepeatPointerId = -1;
         mRepeatDef = null;
+        mRepeatButton = null;
         if (commitTap && !mRepeatFired) performKeyAction(def, null);
         mRepeatFired = false;
     }
@@ -652,7 +656,10 @@ public class ComposerKeysController {
         mFanTouchActive = false;
         mFanPointerId = -1;
         mFanPendingCancelled = false;
+        if (mRepeatButton != null)
+            mRepeatButton.setBackgroundResource(R.drawable.qt_keys_background_selector);
         mRepeatDef = null;
+        mRepeatButton = null;
         mRepeatPointerId = -1;
         mRepeatFired = false;
     }
@@ -664,8 +671,24 @@ public class ComposerKeysController {
      */
     public boolean dismissFanIfOutsideTouch(MotionEvent event) {
         if (!mFanOpen || !mFanPersistent) return false;
+        // Only a fresh touch can dismiss: the anchor finger's own MOVE/UP
+        // (still held at the anchor between the ghosts) must never cancel
+        // the fan before ghost taps can happen.
+        if (event.getActionMasked() != MotionEvent.ACTION_DOWN) return false;
+        if (event.getPointerId(0) == mFanPointerId) return false;
+
         float x = event.getRawX();
         float y = event.getRawY();
+
+        // Touches on the anchor button toggle the fan closed in its listener.
+        if (mFanButton != null) {
+            int[] loc = new int[2];
+            mFanButton.getLocationOnScreen(loc);
+            if (x >= loc[0] && x <= loc[0] + mFanButton.getWidth() &&
+                y >= loc[1] && y <= loc[1] + mFanButton.getHeight())
+                return false;
+        }
+
         TextView[] ghosts = new TextView[]{mTopGhost, mBottomGhost};
         for (TextView ghost : ghosts) {
             if (ghost == null) continue;
