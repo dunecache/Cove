@@ -58,6 +58,16 @@
     <string name="action_open_sessions">Sessions</string>
     <string name="hint_long_press_send">Hold ↑ to type only</string>
 
+    <string name="bootstrap_setup_title">Set up Cove</string>
+    <string name="bootstrap_setup_body">Cove needs a Linux environment to start. Choose the patched bootstrap you prepared — bin/bash, apt and tools then live in Cove's own folder.</string>
+    <string name="bootstrap_setup_choose">Choose patched zip…</string>
+    <string name="bootstrap_setup_builtin">Use built-in instead</string>
+    <string name="bootstrap_setup_builtin_caption">Built-in uses stock paths — apt won't work with it.</string>
+    <string name="bootstrap_setup_caption">bootstrap-aarch64-cove.zip · made by patch-cove-bootstrap.py</string>
+    <string name="bootstrap_setup_checking">Checking…</string>
+    <string name="bootstrap_setup_error">That file isn't a bootstrap archive. Pick another, or use the built-in.</string>
+    <string name="bootstrap_setup_done">✓ Bootstrap installed</string>
+
 
 
 

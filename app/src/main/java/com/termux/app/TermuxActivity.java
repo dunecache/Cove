@@ -11,20 +11,26 @@ import android.content.IntentFilter;
 import android.content.ServiceConnection;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.view.ContextMenu;
 import android.view.ContextMenu.ContextMenuInfo;
 import android.view.Gravity;
 import android.view.Menu;
 import android.view.MenuItem;
 import android.view.HapticFeedbackConstants;
+import android.view.LayoutInflater;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
+import android.widget.Button;
 import android.widget.EditText;
 import android.widget.ImageButton;
 import android.widget.ListView;
+import android.widget.ProgressBar;
 import android.widget.RelativeLayout;
+import android.widget.TextView;
 import android.widget.Toast;
 
 import com.termux.R;
@@ -65,6 +71,13 @@ import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.drawerlayout.widget.DrawerLayout;
 
+import com.google.android.material.bottomsheet.BottomSheetDialog;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.util.Arrays;
 
 /**
@@ -169,6 +182,12 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
     private int mNavBarHeight;
 
     private ComposerKeysController mComposerKeysController;
+
+    private static final int REQUEST_CODE_SELECT_COVE_BOOTSTRAP = 7919;
+
+    /** Retained across the bootstrap file-picker round-trip. */
+    private Runnable mPendingBootstrapWhenDone;
+    private BottomSheetDialog mBootstrapSetupSheet;
 
 
     private static final int CONTEXT_MENU_SELECT_URL_ID = 0;
@@ -354,6 +373,10 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         if (mComposerKeysController != null)
             mComposerKeysController.cancelActiveTouches();
 
+        if (mBootstrapSetupSheet != null && mBootstrapSetupSheet.isShowing())
+            mBootstrapSetupSheet.dismiss();
+        mBootstrapSetupSheet = null;
+
         if (mTermuxService != null) {
             // Do not leave service and session clients with references to activity.
             mTermuxService.unsetTermuxTerminalSessionClient();
@@ -397,7 +420,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
         if (mTermuxService.isTermuxSessionsEmpty()) {
             if (mIsVisible) {
-                TermuxInstaller.setupBootstrapIfNeeded(TermuxActivity.this, () -> {
+                Runnable bootstrapWhenDone = () -> {
                     if (mTermuxService == null) return; // Activity might have been destroyed.
                     try {
                         boolean launchFailsafe = false;
@@ -408,7 +431,13 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
                     } catch (WindowManager.BadTokenException e) {
                         // Activity finished - ignore.
                     }
-                });
+                };
+                if (TermuxInstaller.isBootstrapInstallNeeded()) {
+                    mPendingBootstrapWhenDone = bootstrapWhenDone;
+                    showBootstrapSetupSheet();
+                } else {
+                    TermuxInstaller.setupBootstrapIfNeeded(TermuxActivity.this, bootstrapWhenDone);
+                }
             } else {
                 // The service connected while not in foreground - just bail out.
                 finishActivityIfNotFinishing();
@@ -820,7 +849,142 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         Logger.logVerbose(LOG_TAG, "onActivityResult: requestCode: " + requestCode + ", resultCode: "  + resultCode + ", data: "  + IntentUtils.getIntentString(data));
         if (requestCode == PermissionUtils.REQUEST_GRANT_STORAGE_PERMISSION) {
             requestStoragePermission(true);
+        } else if (requestCode == REQUEST_CODE_SELECT_COVE_BOOTSTRAP) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null)
+                copyBootstrapFromUri(data.getData());
+            // Picker cancelled: sheet is still showing behind the picker.
         }
+    }
+
+    private void showBootstrapSetupSheet() {
+        View sheetView = LayoutInflater.from(this).inflate(R.layout.sheet_bootstrap_setup, null);
+        mBootstrapSetupSheet = new BottomSheetDialog(this);
+        mBootstrapSetupSheet.setContentView(sheetView);
+        mBootstrapSetupSheet.setCancelable(false);
+        mBootstrapSetupSheet.setCanceledOnTouchOutside(false);
+
+        Button chooseButton = sheetView.findViewById(R.id.bootstrap_setup_choose);
+        chooseButton.setOnClickListener(v -> {
+            Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            picker.addCategory(Intent.CATEGORY_OPENABLE);
+            picker.setType("*/*");
+            picker.putExtra(Intent.EXTRA_MIME_TYPES,
+                new String[]{"application/zip", "application/octet-stream"});
+            picker.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            try {
+                startActivityForResult(picker, REQUEST_CODE_SELECT_COVE_BOOTSTRAP);
+            } catch (ActivityNotFoundException e) {
+                Logger.logError(LOG_TAG, "No activity found to open document: " + e);
+            }
+        });
+
+        Button builtinButton = sheetView.findViewById(R.id.bootstrap_setup_builtin);
+        builtinButton.setOnClickListener(v -> {
+            dismissBootstrapSetupSheet();
+            startBootstrapInstall();
+        });
+
+        mBootstrapSetupSheet.show();
+    }
+
+    private void dismissBootstrapSetupSheet() {
+        if (mBootstrapSetupSheet != null && mBootstrapSetupSheet.isShowing())
+            mBootstrapSetupSheet.dismiss();
+        mBootstrapSetupSheet = null;
+    }
+
+    private void startBootstrapInstall() {
+        Runnable whenDone = mPendingBootstrapWhenDone;
+        mPendingBootstrapWhenDone = null;
+        if (whenDone != null)
+            TermuxInstaller.setupBootstrapIfNeeded(this, whenDone);
+    }
+
+    private void copyBootstrapFromUri(Uri uri) {
+        if (mBootstrapSetupSheet == null) return;
+        setBootstrapSheetChecking();
+
+        new Thread(() -> {
+            boolean valid = false;
+            File localZip = TermuxInstaller.getLocalBootstrapZipFile(TermuxActivity.this);
+            File tmpZip = new File(localZip.getParentFile(), localZip.getName() + ".tmp");
+            try (InputStream input = getContentResolver().openInputStream(uri);
+                 OutputStream output = new FileOutputStream(tmpZip)) {
+                if (input == null) throw new IOException("Could not open picked file");
+                byte[] buffer = new byte[8192];
+                int read;
+                while ((read = input.read(buffer)) != -1)
+                    output.write(buffer, 0, read);
+                output.flush();
+                if (!tmpZip.renameTo(localZip)) {
+                    //noinspection ResultOfMethodCallIgnored
+                    localZip.delete();
+                    if (!tmpZip.renameTo(localZip))
+                        throw new IOException("Could not move picked bootstrap into place");
+                }
+                valid = TermuxInstaller.isBootstrapArchive(localZip);
+                if (!valid) {
+                    //noinspection ResultOfMethodCallIgnored
+                    localZip.delete();
+                }
+            } catch (Exception e) {
+                Logger.logError(LOG_TAG, "Failed to copy picked bootstrap zip: " + e);
+                //noinspection ResultOfMethodCallIgnored
+                tmpZip.delete();
+            }
+            final boolean bootstrapValid = valid;
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed() || mBootstrapSetupSheet == null) return;
+                if (bootstrapValid) {
+                    showBootstrapSheetDone();
+                    new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                        dismissBootstrapSetupSheet();
+                        startBootstrapInstall();
+                    }, 600);
+                } else {
+                    showBootstrapSheetError();
+                }
+            });
+        }).start();
+    }
+
+    private void setBootstrapSheetChecking() {
+        if (mBootstrapSetupSheet == null) return;
+        TextView body = mBootstrapSetupSheet.findViewById(R.id.bootstrap_setup_body);
+        if (body != null) body.setText(R.string.bootstrap_setup_checking);
+        ProgressBar progress = mBootstrapSetupSheet.findViewById(R.id.bootstrap_setup_progress);
+        if (progress != null) progress.setVisibility(View.VISIBLE);
+        setBootstrapSheetButtonsEnabled(false);
+    }
+
+    private void showBootstrapSheetError() {
+        if (mBootstrapSetupSheet == null) return;
+        View body = mBootstrapSetupSheet.findViewById(R.id.bootstrap_setup_body);
+        if (body != null) body.setVisibility(View.GONE);
+        View error = mBootstrapSetupSheet.findViewById(R.id.bootstrap_setup_error);
+        if (error != null) error.setVisibility(View.VISIBLE);
+        ProgressBar progress = mBootstrapSetupSheet.findViewById(R.id.bootstrap_setup_progress);
+        if (progress != null) progress.setVisibility(View.GONE);
+        setBootstrapSheetButtonsEnabled(true);
+    }
+
+    private void showBootstrapSheetDone() {
+        if (mBootstrapSetupSheet == null) return;
+        View body = mBootstrapSetupSheet.findViewById(R.id.bootstrap_setup_body);
+        if (body != null) body.setVisibility(View.GONE);
+        ProgressBar progress = mBootstrapSetupSheet.findViewById(R.id.bootstrap_setup_progress);
+        if (progress != null) progress.setVisibility(View.GONE);
+        View done = mBootstrapSetupSheet.findViewById(R.id.bootstrap_setup_done);
+        if (done != null) done.setVisibility(View.VISIBLE);
+        setBootstrapSheetButtonsEnabled(false);
+    }
+
+    private void setBootstrapSheetButtonsEnabled(boolean enabled) {
+        if (mBootstrapSetupSheet == null) return;
+        Button choose = mBootstrapSetupSheet.findViewById(R.id.bootstrap_setup_choose);
+        if (choose != null) choose.setEnabled(enabled);
+        Button builtin = mBootstrapSetupSheet.findViewById(R.id.bootstrap_setup_builtin);
+        if (builtin != null) builtin.setEnabled(enabled);
     }
 
     @Override
