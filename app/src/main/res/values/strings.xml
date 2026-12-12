@@ -55,6 +55,8 @@
     <string name="action_toggle_soft_keyboard">Keyboard</string>
     <string name="action_send">Send</string>
     <string name="hint_composer_input">Type a command…</string>
+    <string name="action_more_keys">More keys</string>
+    <string name="action_hide_keys">Hide extra keys</string>
 
     <string name="msg_enabling_terminal_toolbar">Enabling Terminal Toolbar</string>
     <string name="msg_disabling_terminal_toolbar">Disabling Terminal Toolbar</string>

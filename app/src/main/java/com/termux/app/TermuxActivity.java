@@ -44,6 +44,7 @@ import com.termux.app.activities.SettingsActivity;
 import com.termux.shared.termux.crash.TermuxCrashUtils;
 import com.termux.shared.termux.settings.preferences.TermuxAppSharedPreferences;
 import com.termux.app.terminal.TermuxSessionsListViewController;
+import com.termux.app.terminal.io.ComposerKeysController;
 import com.termux.app.terminal.io.TerminalToolbarViewPager;
 import com.termux.app.terminal.TermuxTerminalViewClient;
 import com.termux.shared.termux.extrakeys.ExtraKeysView;
@@ -174,6 +175,8 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
     private int mNavBarHeight;
 
     private float mTerminalToolbarDefaultHeight;
+
+    private ComposerKeysController mComposerKeysController;
 
 
     private static final int CONTEXT_MENU_SELECT_URL_ID = 0;
@@ -540,10 +543,16 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
         final ImageButton composerSendButton = findViewById(R.id.composer_send_button);
         if (composerSendButton != null)
-            composerSendButton.setOnClickListener(v -> sendComposerText());
+            composerSendButton.setOnClickListener(v -> sendComposerText(true));
+
+        mComposerKeysController = new ComposerKeysController(this, composerInput);
     }
 
     private void sendComposerText() {
+        sendComposerText(true);
+    }
+
+    private void sendComposerText(boolean pressEnter) {
         final EditText composerInput = findViewById(R.id.composer_input);
         if (composerInput == null) return;
 
@@ -551,7 +560,25 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         if (session != null) {
             if (session.isRunning()) {
                 String textToSend = composerInput.getText().toString();
-                session.write(textToSend.isEmpty() ? "\r" : textToSend + "\r");
+                // An empty composer send is a plain Enter, even for type-only sends.
+                boolean effectivePressEnter = pressEnter || textToSend.isEmpty();
+
+                boolean[] latch = mComposerKeysController != null ?
+                    mComposerKeysController.consumeLatch() : new boolean[]{false, false};
+                if (latch[0] || latch[1]) {
+                    if (textToSend.isEmpty()) {
+                        if (effectivePressEnter)
+                            mComposerKeysController.dispatchKey("ENTER", latch[0], latch[1]);
+                    } else {
+                        mComposerKeysController.dispatchKey(
+                            String.valueOf(textToSend.charAt(0)), latch[0], latch[1]);
+                        String rest = textToSend.substring(1);
+                        if (!rest.isEmpty() || effectivePressEnter)
+                            session.write(rest + (effectivePressEnter ? "\r" : ""));
+                    }
+                } else {
+                    session.write(effectivePressEnter ? textToSend + "\r" : textToSend);
+                }
             } else {
                 mTermuxTerminalSessionActivityClient.removeFinishedSession(session);
             }
