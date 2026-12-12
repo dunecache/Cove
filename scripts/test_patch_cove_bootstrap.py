@@ -50,7 +50,7 @@ class PatchCoveBootstrapTest(unittest.TestCase):
                 after = zout.read("bin/bash")
                 self.assertEqual(len(before), len(after))
                 self.assertNotIn(OLD.encode(), after)
-                self.assertIn(NEW.encode() + b"\x00\x00/usr/lib\x00", after)
+                self.assertIn(b"/data/data/com.cove/./files/usr/lib\x00", after)
 
                 # Nothing anywhere still references the old prefix.
                 for name in zout.namelist():

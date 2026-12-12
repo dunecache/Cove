@@ -23,7 +23,6 @@ from pathlib import Path
 
 OLD_BYTES = b"/data/data/com.termux"
 NEW_BYTES = b"/data/data/com.cove"
-PADDED_NEW = NEW_BYTES + b"\x00" * (len(OLD_BYTES) - len(NEW_BYTES))
 
 
 def sha256_of(path):
@@ -38,7 +37,10 @@ def patch_entry(data):
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
-        return data.replace(OLD_BYTES, PADDED_NEW)
+        # Length-preserving: "/./" keeps following path suffixes attached
+        # to the same C string (NUL padding would truncate them).
+        data = data.replace(b"/data/data/com.termux/", b"/data/data/com.cove/./")
+        return data.replace(b"/data/data/com.termux\x00", b"/data/data/com.cove/.\x00")
     if OLD_BYTES.decode() in text:
         return text.replace(OLD_BYTES.decode(), NEW_BYTES.decode()).encode()
     return data
