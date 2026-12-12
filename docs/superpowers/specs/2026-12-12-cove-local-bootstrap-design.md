@@ -1,6 +1,6 @@
 # Cove local bootstrap via file picker — design
 
-Status: awaiting approval. Date: 2026-12-12.
+Status: Approved (sheet UI approved 2026-12-12). Date: 2026-12-12.
 Builds on: `2026-12-12-cove-package-rename-design.md` (Cove identity,
 `com.cove`). Shipping the patched bootstrap *into* the app is replaced
 by the user supplying it at first launch.
@@ -14,27 +14,46 @@ script (runnable inside stock Termux on the same device), and Cove's
 installer picks that file at first launch instead of the embedded
 stock zip whose binaries point into stock's sandbox.
 
-## Picker-first install flow
+## Picker-first install flow (sheet UI)
 
 Trigger: `TermuxInstaller.setupBootstrapIfNeeded` finds `$PREFIX`
 empty/absent (fresh install or cleared data) — i.e. exactly when an
 install is about to happen. Before extraction, `TermuxActivity`
-shows a dialog:
+shows a **bottom sheet** over the empty terminal (Quiet Termux sheet
+language: `qt_bg` surface, 28dp top radius, 300ms slide-up,
+reduced-motion respected), never a stock alert dialog:
 
-- **Choose bootstrap zip** — launches `ACTION_OPEN_DOCUMENT`
+- Header: “Set up Cove” (Jakarta 17/600, ink). Body (Jakarta, mute):
+  “Cove needs a Linux environment to start. Choose the patched
+  bootstrap you prepared — bin/bash, apt and tools then live in
+  Cove's own folder.”
+- **Choose patched zip…** — full-width leaf pill (`qt_leaf` bg,
+  `qt_on_leaf` text). Launches `ACTION_OPEN_DOCUMENT`
   (zip mime types) through the existing legacy `onActivityResult`
   idiom in `TermuxActivity` (new request-code constant; no new
-  dependencies). On result: stream-copy the picked file to the
-  app-private `files/bootstrap-cove.zip` (overwriting any previous
-  copy), sanity-check it (non-empty; contains `SYMLINKS.txt` and
-  `bin/bash` entries — picker mistakes are the common failure),
-  then proceed with the normal install. Picker cancel returns to
-  the dialog.
-- **Use embedded bootstrap** — proceeds with today's embedded JNI
-  zip (stock prefix; packages broken, shell starts). Kept as the
-  no-file fallback so the app never hard-blocks on the picker.
-- Dialog is shown only while an install is pending; after a
+  dependencies). Picker cancel returns to the sheet unchanged.
+- **Use built-in instead** — plain text button with caption
+  “Built-in uses stock paths — apt won't work with it.” Proceeds
+  with today's embedded JNI zip. This is the way out; the app never
+  hard-blocks on the picker.
+- Caption line (JetBrains Mono, mute): the patched archive identity
+  — “bootstrap-aarch64-cove.zip · made by patch-cove-bootstrap.py”.
+- Scrim tap does nothing (persistent until a choice); the built-in
+  button is the only dismissal-with-install path.
+- Sheet states, all inside the same sheet:
+  - *Wrong file:* body swaps to clay/bad-accented plain words —
+    “That file isn't a bootstrap archive. Pick another, or use the
+    built-in” — buttons stay; nothing installs. (Sanity check:
+    non-empty; contains `SYMLINKS.txt` and `bin/bash` entries.)
+  - *Copying/checking:* primary button becomes a leaf progress bar
+    with mono filename, “Checking…”, then extraction progress.
+  - *Done:* leaf check + “Bootstrap installed”, brief beat, sheet
+    slides away to the greeting shell.
+- Sheet is shown only while an install is pending; after a
   successful install it never appears again (prefix exists).
+  On result: stream-copy the picked file to the app-private
+  `files/bootstrap-cove.zip` (overwriting any previous copy), then
+  proceed with the normal install.
 
 ## Installer preference order
 
@@ -67,9 +86,11 @@ install — accepted (it also serves as the "reinstall bootstrap" path).
 
 ## Approaches considered
 
-1. **File picker at install (chosen).** No storage permission needed
-   (SAF grants per-file access), works on any Android version,
-   bootstrap is swappable by clearing data — no app rebuild to iterate.
+1. **File picker at install, asked via bottom sheet (chosen).** No
+   storage permission needed (SAF grants per-file access), works on
+   any Android version, bootstrap is swappable by clearing data — no
+   app rebuild to iterate. Sheet (not stock dialog, not a wizard
+   screen) matches the one-screen + sheets information architecture.
 2. **Fixed Downloads path.** Simpler code, but needs storage
    permission before first-launch install and breaks under scoped
    storage on modern Android. Rejected by user.
@@ -86,12 +107,13 @@ install — accepted (it also serves as the "reinstall bootstrap" path).
 
 ## Acceptance checks
 
-1. Fresh Cove install with no file chosen: dialog appears; embedded
-   path still installs and opens a shell (degraded packages, as today).
-2. Pick the patched zip: installer extracts it, `apt update` and
-   `pkg install -y nano` work inside Cove side-by-side with stock.
-3. Pick a non-bootstrap zip: rejected by the sanity check with a
-   toast/dialog, install does not proceed with garbage.
+1. Fresh Cove install with no file chosen: setup sheet appears;
+   embedded path still installs and opens a shell (degraded packages, as today).
+2. Pick the patched zip: sheet shows checking → installing → done,
+   installer extracts it, `apt update` and `pkg install -y nano`
+   work inside Cove side-by-side with stock.
+3. Pick a non-bootstrap zip: sheet shows the inline wrong-file
+   message, install does not proceed with garbage.
 4. Clear data → dialog appears again; second install reuses the
    picker-copied private zip without re-picking within same data.
 5. PR CI green (Build + Unit tests) on the fork.
