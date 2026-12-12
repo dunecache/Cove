@@ -245,6 +245,8 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
         setTerminalToolbarView(savedInstanceState);
 
+        setComposerView();
+
         setSettingsButtonView();
 
         setNewSessionButtonView();
@@ -525,6 +527,36 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
         terminalToolbarViewPager.setAdapter(new TerminalToolbarViewPager.PageAdapter(this, savedTextInput));
         terminalToolbarViewPager.addOnPageChangeListener(new TerminalToolbarViewPager.OnPageChangeListener(this, terminalToolbarViewPager));
+    }
+
+    private void setComposerView() {
+        final EditText composerInput = findViewById(R.id.composer_input);
+        if (composerInput == null) return;
+
+        composerInput.setOnEditorActionListener((v, actionId, event) -> {
+            sendComposerText();
+            return true;
+        });
+
+        final ImageButton composerSendButton = findViewById(R.id.composer_send_button);
+        if (composerSendButton != null)
+            composerSendButton.setOnClickListener(v -> sendComposerText());
+    }
+
+    private void sendComposerText() {
+        final EditText composerInput = findViewById(R.id.composer_input);
+        if (composerInput == null) return;
+
+        TerminalSession session = getCurrentSession();
+        if (session != null) {
+            if (session.isRunning()) {
+                String textToSend = composerInput.getText().toString();
+                session.write(textToSend.isEmpty() ? "\r" : textToSend + "\r");
+            } else {
+                mTermuxTerminalSessionActivityClient.removeFinishedSession(session);
+            }
+            composerInput.setText("");
+        }
     }
 
     private void setTerminalToolbarHeight() {

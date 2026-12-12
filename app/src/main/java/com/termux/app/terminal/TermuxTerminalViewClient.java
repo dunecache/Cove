@@ -618,6 +618,9 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
                 final EditText textInputView =  mActivity.findViewById(R.id.terminal_toolbar_text_input);
                 if (textInputView != null) textInputViewHasFocus = textInputView.hasFocus();
 
+                final View composerInputView = mActivity.findViewById(R.id.composer_input);
+                if (composerInputView != null && composerInputView.hasFocus()) textInputViewHasFocus = true;
+
                 if (hasFocus || textInputViewHasFocus) {
                     if (mShowSoftKeyboardIgnoreOnce) {
                         mShowSoftKeyboardIgnoreOnce = false; return;
