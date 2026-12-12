@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Patch a stock Termux bootstrap zip for the Cove (com.cove) prefix.
 
-Rewrites every baked-in occurrence of /data/data/com.termux/files to
-/data/data/com.cove/files:
+Rewrites every baked-in filesystem occurrence of
+/data/data/com.termux (covers files/, cache/, and the bare prefix
+embedded in termux-exec) to /data/data/com.cove:
   - text entries: plain replacement (length may shrink)
   - binary entries: length-preserving replacement padded with NULs
     so ELF string offsets stay valid
@@ -20,8 +21,8 @@ import sys
 import zipfile
 from pathlib import Path
 
-OLD_BYTES = b"/data/data/com.termux/files"
-NEW_BYTES = b"/data/data/com.cove/files"
+OLD_BYTES = b"/data/data/com.termux"
+NEW_BYTES = b"/data/data/com.cove"
 PADDED_NEW = NEW_BYTES + b"\x00" * (len(OLD_BYTES) - len(NEW_BYTES))
 
 

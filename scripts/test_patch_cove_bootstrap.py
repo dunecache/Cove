@@ -18,7 +18,8 @@ def make_zip(path):
                     OLD.encode() + b"/usr/lib\x00trailer")
         zf.writestr("etc/profile.sh",
                     "#!" + OLD + "/usr/bin/sh\n"
-                    "export LIB=" + OLD + "/usr/lib:$OTHER\n")
+                    "export LIB=" + OLD + "/usr/lib:$OTHER\n"
+                    "export CACHE=" + OLD + "/cache/apt/archives\n")
         zf.writestr("SYMLINKS.txt",
                     "bin/sh\u2190" + OLD + "/usr/bin/bash\n")
 
@@ -41,6 +42,7 @@ class PatchCoveBootstrapTest(unittest.TestCase):
                 # Text entry: replacement without padding, rest of line intact.
                 profile = zout.read("etc/profile.sh").decode()
                 self.assertIn("export LIB=" + NEW + "/usr/lib:$OTHER", profile)
+                self.assertIn("export CACHE=" + NEW + "/cache/apt/archives", profile)
                 self.assertNotIn("\x00", profile)
 
                 # Binary entry: same length, old path gone, padded with NULs.
