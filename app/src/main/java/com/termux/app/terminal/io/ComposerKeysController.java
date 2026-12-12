@@ -210,7 +210,7 @@ public class ComposerKeysController {
             button.setOnClickListener(v -> mActivity.getDrawer().openDrawer(Gravity.LEFT));
             button.setOnLongClickListener(v -> {
                 v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
-                mActivity.getTermuxTerminalSessionActivityClient().addNewSession(false, null);
+                mActivity.getTermuxTerminalSessionClient().addNewSession(false, null);
                 return true;
             });
         } else {
