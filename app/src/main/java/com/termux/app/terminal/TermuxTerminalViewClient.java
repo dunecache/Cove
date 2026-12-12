@@ -13,7 +13,6 @@ import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
-import android.widget.EditText;
 import android.widget.ListView;
 import android.widget.Toast;
 
@@ -223,7 +222,7 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
 
     @Override
     public boolean isTerminalViewSelected() {
-        return mActivity.getTerminalToolbarViewPager() == null || mActivity.isTerminalViewSelected() || mActivity.getTerminalView().hasFocus();
+        return mActivity.getTerminalView().hasFocus();
     }
 
 
@@ -341,13 +340,8 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
     }
 
     public boolean readExtraKeysSpecialButton(SpecialButton specialButton) {
-        if (mActivity.getExtraKeysView() == null) return false;
-        Boolean state = mActivity.getExtraKeysView().readSpecialButton(specialButton, true);
-        if (state == null) {
-            Logger.logError(LOG_TAG,"Failed to read an unregistered " + specialButton + " special button value from extra keys.");
-            return false;
-        }
-        return state;
+        if (mActivity.getComposerKeysController() == null) return false;
+        return mActivity.getComposerKeysController().readSpecialButton(specialButton, true);
     }
 
     @Override
@@ -444,10 +438,10 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
                     audio.adjustSuggestedStreamVolume(AudioManager.ADJUST_SAME, AudioManager.USE_DEFAULT_STREAM_TYPE, AudioManager.FLAG_SHOW_UI);
                     break;
 
-                // Writing mode:
+                // Writing mode: the toolbar toggle these keys used is gone
+                // with the pager; just restore keyboard input into terminal view.
                 case 'q':
                 case 'k':
-                    mActivity.toggleTerminalToolbar();
                     mVirtualFnKeyDown=false; // force disable fn key down to restore keyboard input into terminal view, fixes termux/termux-app#1420
                     break;
             }
@@ -612,11 +606,11 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
         mActivity.getTerminalView().setOnFocusChangeListener(new View.OnFocusChangeListener() {
             @Override
             public void onFocusChange(View view, boolean hasFocus) {
-                // Force show soft keyboard if TerminalView or toolbar text input view has
+                // Force show soft keyboard if TerminalView or composer input view has
                 // focus and close it if they don't
                 boolean textInputViewHasFocus = false;
-                final EditText textInputView =  mActivity.findViewById(R.id.terminal_toolbar_text_input);
-                if (textInputView != null) textInputViewHasFocus = textInputView.hasFocus();
+                final View composerInputView = mActivity.findViewById(R.id.composer_input);
+                if (composerInputView != null && composerInputView.hasFocus()) textInputViewHasFocus = true;
 
                 if (hasFocus || textInputViewHasFocus) {
                     if (mShowSoftKeyboardIgnoreOnce) {
@@ -634,14 +628,22 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
         // Do not force show soft keyboard if termux-reload-settings command was run with hardware keyboard
         // or soft keyboard is to be hidden or is disabled
         if (!isReloadTermuxProperties && !noShowKeyboard) {
-            // Request focus for TerminalView
-            // Also show the keyboard, since onFocusChange will not be called if TerminalView already
-            // had focus on startup to show the keyboard, like when opening url with context menu
-            // "Select URL" long press and returning to Termux app with back button. This
-            // will also show keyboard even if it was closed before opening url. #2111
-            Logger.logVerbose(LOG_TAG, "Requesting TerminalView focus and showing soft keyboard");
-            mActivity.getTerminalView().requestFocus();
-            mActivity.getTerminalView().postDelayed(getShowSoftKeyboardRunnable(), 300);
+            final View composerInputView = mActivity.findViewById(R.id.composer_input);
+            if (composerInputView != null && composerInputView.hasFocus()) {
+                // Keep focus in the composer (e.g. staged text) instead of
+                // stealing it back to the terminal on resume; just show the keyboard.
+                Logger.logVerbose(LOG_TAG, "Composer has focus, showing soft keyboard without stealing focus");
+                composerInputView.postDelayed(getShowSoftKeyboardRunnable(), 300);
+            } else {
+                // Request focus for TerminalView
+                // Also show the keyboard, since onFocusChange will not be called if TerminalView already
+                // had focus on startup to show the keyboard, like when opening url with context menu
+                // "Select URL" long press and returning to Termux app with back button. This
+                // will also show keyboard even if it was closed before opening url. #2111
+                Logger.logVerbose(LOG_TAG, "Requesting TerminalView focus and showing soft keyboard");
+                mActivity.getTerminalView().requestFocus();
+                mActivity.getTerminalView().postDelayed(getShowSoftKeyboardRunnable(), 300);
+            }
         }
     }
 

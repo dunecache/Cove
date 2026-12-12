@@ -17,8 +17,9 @@ import android.view.ContextMenu.ContextMenuInfo;
 import android.view.Gravity;
 import android.view.Menu;
 import android.view.MenuItem;
+import android.view.HapticFeedbackConstants;
+import android.view.MotionEvent;
 import android.view.View;
-import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.EditText;
 import android.widget.ImageButton;
@@ -44,9 +45,9 @@ import com.termux.app.activities.SettingsActivity;
 import com.termux.shared.termux.crash.TermuxCrashUtils;
 import com.termux.shared.termux.settings.preferences.TermuxAppSharedPreferences;
 import com.termux.app.terminal.TermuxSessionsListViewController;
-import com.termux.app.terminal.io.TerminalToolbarViewPager;
+import com.termux.app.terminal.io.ComposerKeysController;
+import com.termux.app.terminal.io.FullScreenWorkAround;
 import com.termux.app.terminal.TermuxTerminalViewClient;
-import com.termux.shared.termux.extrakeys.ExtraKeysView;
 import com.termux.shared.termux.interact.TextInputDialogUtils;
 import com.termux.shared.logger.Logger;
 import com.termux.shared.termux.TermuxUtils;
@@ -63,7 +64,6 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.drawerlayout.widget.DrawerLayout;
-import androidx.viewpager.widget.ViewPager;
 
 import java.util.Arrays;
 
@@ -124,12 +124,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
     View mTermuxActivityBottomSpaceView;
 
     /**
-     * The terminal extra keys view.
-     */
-    ExtraKeysView mExtraKeysView;
-
-    /**
-     * The client for the {@link #mExtraKeysView}.
+     * The client for terminal extra key dispatch.
      */
     TermuxTerminalExtraKeys mTermuxTerminalExtraKeys;
 
@@ -173,7 +168,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
     private int mNavBarHeight;
 
-    private float mTerminalToolbarDefaultHeight;
+    private ComposerKeysController mComposerKeysController;
 
 
     private static final int CONTEXT_MENU_SELECT_URL_ID = 0;
@@ -189,7 +184,6 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
     private static final int CONTEXT_MENU_SETTINGS_ID = 8;
     private static final int CONTEXT_MENU_REPORT_ID = 9;
 
-    private static final String ARG_TERMINAL_TOOLBAR_TEXT_INPUT = "terminal_toolbar_text_input";
     private static final String ARG_ACTIVITY_RECREATED = "activity_recreated";
 
     private static final String LOG_TAG = "TermuxActivity";
@@ -243,7 +237,9 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
         setTermuxTerminalViewAndClients();
 
-        setTerminalToolbarView(savedInstanceState);
+        initTerminalExtraKeys();
+
+        setComposerView();
 
         setSettingsButtonView();
 
@@ -338,6 +334,9 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         if (mTermuxTerminalViewClient != null)
             mTermuxTerminalViewClient.onStop();
 
+        if (mComposerKeysController != null)
+            mComposerKeysController.cancelActiveTouches();
+
         removeTermuxActivityRootViewGlobalLayoutListener();
 
         unregisterTermuxActivityBroadcastReceiver();
@@ -351,6 +350,9 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         Logger.logDebug(LOG_TAG, "onDestroy");
 
         if (mIsInvalidState) return;
+
+        if (mComposerKeysController != null)
+            mComposerKeysController.cancelActiveTouches();
 
         if (mTermuxService != null) {
             // Do not leave service and session clients with references to activity.
@@ -370,7 +372,6 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         Logger.logVerbose(LOG_TAG, "onSaveInstanceState");
 
         super.onSaveInstanceState(savedInstanceState);
-        saveTerminalToolbarTextInput(savedInstanceState);
         savedInstanceState.putBoolean(ARG_ACTIVITY_RECREATED, true);
     }
 
@@ -507,61 +508,81 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
 
 
-    private void setTerminalToolbarView(Bundle savedInstanceState) {
+    private void initTerminalExtraKeys() {
         mTermuxTerminalExtraKeys = new TermuxTerminalExtraKeys(this, mTerminalView,
             mTermuxTerminalViewClient, mTermuxTerminalSessionActivityClient);
 
-        final ViewPager terminalToolbarViewPager = getTerminalToolbarViewPager();
-        if (mPreferences.shouldShowTerminalToolbar()) terminalToolbarViewPager.setVisibility(View.VISIBLE);
-
-        ViewGroup.LayoutParams layoutParams = terminalToolbarViewPager.getLayoutParams();
-        mTerminalToolbarDefaultHeight = layoutParams.height;
-
-        setTerminalToolbarHeight();
-
-        String savedTextInput = null;
-        if (savedInstanceState != null)
-            savedTextInput = savedInstanceState.getString(ARG_TERMINAL_TOOLBAR_TEXT_INPUT);
-
-        terminalToolbarViewPager.setAdapter(new TerminalToolbarViewPager.PageAdapter(this, savedTextInput));
-        terminalToolbarViewPager.addOnPageChangeListener(new TerminalToolbarViewPager.OnPageChangeListener(this, terminalToolbarViewPager));
-    }
-
-    private void setTerminalToolbarHeight() {
-        final ViewPager terminalToolbarViewPager = getTerminalToolbarViewPager();
-        if (terminalToolbarViewPager == null) return;
-
-        ViewGroup.LayoutParams layoutParams = terminalToolbarViewPager.getLayoutParams();
-        layoutParams.height = Math.round(mTerminalToolbarDefaultHeight *
-            (mTermuxTerminalExtraKeys.getExtraKeysInfo() == null ? 0 : mTermuxTerminalExtraKeys.getExtraKeysInfo().getMatrix().length) *
-            mProperties.getTerminalToolbarHeightScaleFactor());
-        terminalToolbarViewPager.setLayoutParams(layoutParams);
-    }
-
-    public void toggleTerminalToolbar() {
-        final ViewPager terminalToolbarViewPager = getTerminalToolbarViewPager();
-        if (terminalToolbarViewPager == null) return;
-
-        final boolean showNow = mPreferences.toogleShowTerminalToolbar();
-        Logger.showToast(this, (showNow ? getString(R.string.msg_enabling_terminal_toolbar) : getString(R.string.msg_disabling_terminal_toolbar)), true);
-        terminalToolbarViewPager.setVisibility(showNow ? View.VISIBLE : View.GONE);
-        if (showNow && isTerminalToolbarTextInputViewSelected()) {
-            // Focus the text input view if just revealed.
-            findViewById(R.id.terminal_toolbar_text_input).requestFocus();
+        // apply extra keys fix if enabled in prefs
+        if (mProperties.isUsingFullScreen() && mProperties.isUsingFullScreenWorkAround()) {
+            FullScreenWorkAround.apply(this);
         }
     }
 
-    private void saveTerminalToolbarTextInput(Bundle savedInstanceState) {
-        if (savedInstanceState == null) return;
+    private void setComposerView() {
+        final EditText composerInput = findViewById(R.id.composer_input);
+        if (composerInput == null) return;
 
-        final EditText textInputView = findViewById(R.id.terminal_toolbar_text_input);
-        if (textInputView != null) {
-            String textInput = textInputView.getText().toString();
-            if (!textInput.isEmpty()) savedInstanceState.putString(ARG_TERMINAL_TOOLBAR_TEXT_INPUT, textInput);
+        composerInput.setOnEditorActionListener((v, actionId, event) -> {
+            sendComposerText();
+            return true;
+        });
+
+        final ImageButton composerSendButton = findViewById(R.id.composer_send_button);
+        if (composerSendButton != null) {
+            composerSendButton.setOnClickListener(v -> sendComposerText(true));
+            composerSendButton.setOnLongClickListener(v -> {
+                v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                sendComposerText(false);
+                final View sendHint = findViewById(R.id.composer_send_hint);
+                if (sendHint != null) sendHint.setVisibility(View.GONE);
+                return true;
+            });
         }
+
+        mComposerKeysController = new ComposerKeysController(this, composerInput);
     }
 
+    private void sendComposerText() {
+        sendComposerText(true);
+    }
 
+    private void sendComposerText(boolean pressEnter) {
+        final EditText composerInput = findViewById(R.id.composer_input);
+        if (composerInput == null) return;
+
+        TerminalSession session = getCurrentSession();
+        if (session != null) {
+            if (session.isRunning()) {
+                String textToSend = composerInput.getText().toString();
+                // An empty composer send is a plain Enter, even for type-only sends.
+                boolean effectivePressEnter = pressEnter || textToSend.isEmpty();
+
+                boolean[] latch = mComposerKeysController != null ?
+                    mComposerKeysController.consumeLatch() : new boolean[]{false, false, false};
+                boolean shiftLatched = latch.length > 2 && latch[2];
+                if (latch[0] || latch[1]) {
+                    if (textToSend.isEmpty()) {
+                        if (effectivePressEnter)
+                            mComposerKeysController.dispatchKey("ENTER", latch[0], latch[1], shiftLatched);
+                    } else {
+                        mComposerKeysController.dispatchKey(
+                            String.valueOf(textToSend.charAt(0)), latch[0], latch[1], shiftLatched);
+                        String rest = textToSend.substring(1);
+                        if (!rest.isEmpty() || effectivePressEnter)
+                            session.write(rest + (effectivePressEnter ? "\r" : ""));
+                    }
+                } else {
+                    if (shiftLatched && !textToSend.isEmpty())
+                        textToSend = mComposerKeysController.applyShiftTransform(textToSend.charAt(0)) +
+                            textToSend.substring(1);
+                    session.write(effectivePressEnter ? textToSend + "\r" : textToSend);
+                }
+            } else {
+                mTermuxTerminalSessionActivityClient.removeFinishedSession(session);
+            }
+            composerInput.setText("");
+        }
+    }
 
     private void setSettingsButtonView() {
         ImageButton settingsButton = findViewById(R.id.settings_button);
@@ -587,21 +608,25 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
             mTermuxTerminalViewClient.onToggleSoftKeyboardRequest();
             getDrawer().closeDrawers();
         });
-
-        findViewById(R.id.toggle_keyboard_button).setOnLongClickListener(v -> {
-            toggleTerminalToolbar();
-            return true;
-        });
     }
 
 
 
 
 
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent event) {
+        if (mComposerKeysController != null)
+            mComposerKeysController.dismissFanIfOutsideTouch(event);
+        return super.dispatchTouchEvent(event);
+    }
+
     @SuppressLint("RtlHardcoded")
     @Override
     public void onBackPressed() {
-        if (getDrawer().isDrawerOpen(Gravity.LEFT)) {
+        if (mComposerKeysController != null && mComposerKeysController.isFanOpen()) {
+            mComposerKeysController.cancelActiveTouches();
+        } else if (getDrawer().isDrawerOpen(Gravity.LEFT)) {
             getDrawer().closeDrawers();
         } else {
             finishActivityIfNotFinishing();
@@ -821,37 +846,16 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         return mTermuxActivityBottomSpaceView;
     }
 
-    public ExtraKeysView getExtraKeysView() {
-        return mExtraKeysView;
-    }
-
     public TermuxTerminalExtraKeys getTermuxTerminalExtraKeys() {
         return mTermuxTerminalExtraKeys;
     }
 
-    public void setExtraKeysView(ExtraKeysView extraKeysView) {
-        mExtraKeysView = extraKeysView;
+    public ComposerKeysController getComposerKeysController() {
+        return mComposerKeysController;
     }
 
     public DrawerLayout getDrawer() {
         return (DrawerLayout) findViewById(R.id.drawer_layout);
-    }
-
-
-    public ViewPager getTerminalToolbarViewPager() {
-        return (ViewPager) findViewById(R.id.terminal_toolbar_view_pager);
-    }
-
-    public float getTerminalToolbarDefaultHeight() {
-        return mTerminalToolbarDefaultHeight;
-    }
-
-    public boolean isTerminalViewSelected() {
-        return getTerminalToolbarViewPager().getCurrentItem() == 0;
-    }
-
-    public boolean isTerminalToolbarTextInputViewSelected() {
-        return getTerminalToolbarViewPager().getCurrentItem() == 1;
     }
 
 
@@ -969,17 +973,11 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         if (mProperties != null) {
             reloadProperties();
 
-            if (mExtraKeysView != null) {
-                mExtraKeysView.setButtonTextAllCaps(mProperties.shouldExtraKeysTextBeAllCaps());
-                mExtraKeysView.reload(mTermuxTerminalExtraKeys.getExtraKeysInfo(), mTerminalToolbarDefaultHeight);
-            }
-
             // Update NightMode.APP_NIGHT_MODE
             TermuxThemeUtils.setAppNightMode(mProperties.getNightMode());
         }
 
         setMargins();
-        setTerminalToolbarHeight();
 
         FileReceiverActivity.updateFileReceiverActivityComponentsState(this);
 

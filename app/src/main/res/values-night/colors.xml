@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Quiet Termux design tokens, Evening (dark). Light values in values/colors.xml. -->
+    <color name="qt_bg">#1d1c18</color>
+    <color name="qt_raise">#27261f</color>
+    <color name="qt_line">#35332b</color>
+    <color name="qt_ink">#e2dfd2</color>
+    <color name="qt_mute">#9b978a</color>
+    <color name="qt_leaf">#a3b588</color>
+    <color name="qt_on_leaf">#1d1c18</color>
+    <color name="qt_clay">#d0a868</color>
+    <color name="qt_bad">#d58a7c</color>
+</resources>
