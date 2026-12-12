@@ -59,7 +59,7 @@
     <string name="hint_long_press_send">Hold ↑ to type only</string>
 
     <string name="bootstrap_setup_title">Set up Cove</string>
-    <string name="bootstrap_setup_body">Cove needs a Linux environment to start. Choose the patched bootstrap you prepared — bin/bash, apt and tools then live in Cove\'s own folder.</string>
+    <string name="bootstrap_setup_body">"Cove needs a Linux environment to start. Choose the patched bootstrap you prepared — bin/bash, apt and tools then live in Cove's own folder."</string>
     <string name="bootstrap_setup_choose">Choose patched zip…</string>
     <string name="bootstrap_setup_builtin">Use built-in instead</string>
     <string name="bootstrap_setup_builtin_caption">Built-in uses stock paths — apt won't work with it.</string>
