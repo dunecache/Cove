@@ -80,6 +80,22 @@ jobs:
             exit_on_error "Generate sha25sums failed for '$APK_VERSION_TAG' release."
           fi
 
+      - name: Patch latest bootstrap for Cove
+        shell: bash {0}
+        run: |
+          URL=$(curl -s -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
+            https://api.github.com/repos/termux/termux-packages/releases/latest \
+            | jq -r '.assets[] | select(.name == "bootstrap-aarch64.zip") | .browser_download_url')
+          if [ -z "$URL" ]; then echo "bootstrap-aarch64.zip not found in latest termux-packages release"; exit 1; fi
+          curl -sL -o bootstrap-aarch64.zip "$URL"
+          python3 scripts/patch-cove-bootstrap.py bootstrap-aarch64.zip bootstrap-aarch64-cove.zip
+
+      - name: Attach patched bootstrap file
+        uses: actions/upload-artifact@v6
+        with:
+          name: ${{ env.APK_BASENAME_PREFIX }}_bootstrap-cove
+          path: bootstrap-aarch64-cove.zip
+
       - name: Attach arm64-v8a APK file
         uses: actions/upload-artifact@v6
         with:

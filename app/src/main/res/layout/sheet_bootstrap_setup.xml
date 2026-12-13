@@ -1,0 +1,106 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="@drawable/qt_sheet_background"
+    android:orientation="vertical"
+    android:paddingHorizontal="18dp"
+    android:paddingTop="22dp"
+    android:paddingBottom="18dp">
+
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        app:fontFamily="@font/qt_plus_jakarta_sans"
+        android:text="@string/bootstrap_setup_title"
+        android:textColor="@color/qt_ink"
+        android:textSize="17sp"
+        android:textStyle="bold" />
+
+    <TextView
+        android:id="@+id/bootstrap_setup_body"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="10dp"
+        app:fontFamily="@font/qt_plus_jakarta_sans"
+        android:text="@string/bootstrap_setup_body"
+        android:textColor="@color/qt_mute"
+        android:textSize="14sp" />
+
+    <TextView
+        android:id="@+id/bootstrap_setup_error"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="10dp"
+        android:fontFamily="@font/qt_plus_jakarta_sans"
+        android:text="@string/bootstrap_setup_error"
+        android:textColor="@color/qt_bad"
+        android:textSize="14sp"
+        android:visibility="gone" />
+
+    <TextView
+        android:id="@+id/bootstrap_setup_done"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="10dp"
+        android:fontFamily="@font/qt_plus_jakarta_sans"
+        android:text="@string/bootstrap_setup_done"
+        android:textColor="@color/qt_leaf"
+        android:textSize="14sp"
+        android:visibility="gone" />
+
+    <ProgressBar
+        android:id="@+id/bootstrap_setup_progress"
+        style="?android:attr/progressBarStyleHorizontal"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="16dp"
+        android:progressTint="@color/qt_leaf"
+        android:visibility="gone" />
+
+    <Button
+        android:id="@+id/bootstrap_setup_choose"
+        android:layout_width="match_parent"
+        android:layout_height="48dp"
+        android:layout_marginTop="18dp"
+        android:background="@drawable/qt_send_button_background"
+        android:fontFamily="@font/qt_plus_jakarta_sans"
+        android:text="@string/bootstrap_setup_choose"
+        android:textAllCaps="false"
+        android:textColor="@color/qt_on_leaf"
+        android:textSize="14sp" />
+
+    <TextView
+        android:id="@+id/bootstrap_setup_caption"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="10dp"
+        android:fontFamily="@font/qt_jetbrains_mono"
+        android:text="@string/bootstrap_setup_caption"
+        android:textColor="@color/qt_mute"
+        android:textSize="11sp" />
+
+    <Button
+        android:id="@+id/bootstrap_setup_builtin"
+        style="?android:attr/borderlessButtonStyle"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:background="@null"
+        android:fontFamily="@font/qt_plus_jakarta_sans"
+        android:text="@string/bootstrap_setup_builtin"
+        android:textAllCaps="false"
+        android:textColor="@color/qt_ink"
+        android:textSize="14sp" />
+
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:fontFamily="@font/qt_plus_jakarta_sans"
+        android:paddingStart="2dp"
+        android:text="@string/bootstrap_setup_builtin_caption"
+        android:textColor="@color/qt_mute"
+        android:textSize="11sp" />
+
+</LinearLayout>
