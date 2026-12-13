@@ -23,6 +23,7 @@ import com.termux.shared.termux.TermuxConstants;
 import com.termux.shared.termux.TermuxUtils;
 import com.termux.shared.termux.shell.command.environment.TermuxShellEnvironment;
 
+import java.io.BufferedInputStream;
 import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -30,6 +31,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.util.ArrayList;
 import java.util.Enumeration;
@@ -161,8 +163,8 @@ final class TermuxInstaller {
                     final byte[] buffer = new byte[8096];
                     final List<Pair<String, String>> symlinks = new ArrayList<>(50);
 
-                    final byte[] zipBytes = loadZipBytes(activity);
-                    try (ZipInputStream zipInput = new ZipInputStream(new ByteArrayInputStream(zipBytes))) {
+                    try (InputStream zipStream = openBootstrapZipStream(activity);
+                         ZipInputStream zipInput = new ZipInputStream(zipStream)) {
                         ZipEntry zipEntry;
                         while ((zipEntry = zipInput.getNextEntry()) != null) {
                             if (zipEntry.getName().equals("SYMLINKS.txt")) {
@@ -411,6 +413,28 @@ final class TermuxInstaller {
             return false;
         }
         return false;
+    }
+
+    /**
+     * Open a stream over the bootstrap zip without loading it fully into memory.
+     * A user-picked local bootstrap can be far larger than the embedded one
+     * (hundreds of MB), which OOMs when copied into a byte[]; extraction
+     * already proceeds entry by entry. The embedded zip is small enough to
+     * keep using the native byte[] path.
+     */
+    public static InputStream openBootstrapZipStream(Context context) {
+        File localZip = getLocalBootstrapZipFile(context);
+        if (localZip.isFile() && localZip.length() > 0) {
+            try {
+                Logger.logInfo(LOG_TAG, "Streaming local bootstrap zip: " + localZip.getAbsolutePath());
+                return new BufferedInputStream(new FileInputStream(localZip));
+            } catch (IOException e) {
+                Logger.logError(LOG_TAG, "Failed to open local bootstrap zip, falling back to embedded: " + e);
+            }
+        }
+        // Only load the shared library when necessary to save memory usage.
+        System.loadLibrary("termux-bootstrap");
+        return new ByteArrayInputStream(getZip());
     }
 
     public static byte[] loadZipBytes(Context context) {
