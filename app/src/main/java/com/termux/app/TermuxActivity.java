@@ -17,11 +17,8 @@ import android.view.ContextMenu.ContextMenuInfo;
 import android.view.Gravity;
 import android.view.Menu;
 import android.view.MenuItem;
-import android.view.HapticFeedbackConstants;
-import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
-import android.widget.EditText;
 import android.widget.ImageButton;
 import android.widget.ListView;
 import android.widget.RelativeLayout;
@@ -54,6 +51,7 @@ import com.termux.shared.termux.TermuxUtils;
 import com.termux.shared.termux.settings.properties.TermuxAppSharedProperties;
 import com.termux.shared.termux.theme.TermuxThemeUtils;
 import com.termux.shared.theme.NightMode;
+import com.termux.shared.theme.ThemeUtils;
 import com.termux.shared.view.ViewUtils;
 import com.termux.terminal.TerminalSession;
 import com.termux.terminal.TerminalSessionClient;
@@ -170,6 +168,9 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
     private ComposerKeysController mComposerKeysController;
 
+    /** Session-scoped night-mode override toggled by the ≡ keys-row flick ('theme' variant). */
+    private static NightMode mNightModeOverride;
+
 
     private static final int CONTEXT_MENU_SELECT_URL_ID = 0;
     private static final int CONTEXT_MENU_SHARE_TRANSCRIPT_ID = 1;
@@ -239,7 +240,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
         initTerminalExtraKeys();
 
-        setComposerView();
+        initKeysController();
 
         setSettingsButtonView();
 
@@ -453,13 +454,23 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
 
     private void setActivityTheme() {
-        // Update NightMode.APP_NIGHT_MODE
-        TermuxThemeUtils.setAppNightMode(mProperties.getNightMode());
+        // Update NightMode.APP_NIGHT_MODE (session 'theme' flick override wins over properties)
+        NightMode nightMode = mNightModeOverride != null ? mNightModeOverride
+            : NightMode.modeOf(mProperties.getNightMode(), NightMode.SYSTEM);
+        TermuxThemeUtils.setAppNightMode(nightMode.getName());
 
         // Set activity night mode. If NightMode.SYSTEM is set, then android will automatically
         // trigger recreation of activity when uiMode/dark mode configuration is changed so that
         // day or night theme takes affect.
         AppCompatActivityUtils.setNightMode(this, NightMode.getAppNightMode().getName(), true);
+    }
+
+    /** Toggle light/dark for this session (≡ flick-down 'theme'), bypassing the properties value. */
+    public void toggleNightMode() {
+        boolean dark = ThemeUtils.shouldEnableDarkTheme(this, NightMode.getAppNightMode().getName());
+        mNightModeOverride = dark ? NightMode.FALSE : NightMode.TRUE;
+        TermuxThemeUtils.setAppNightMode(mNightModeOverride.getName());
+        AppCompatActivityUtils.setNightMode(this, mNightModeOverride.getName(), true);
     }
 
     private void setMargins() {
@@ -518,70 +529,8 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         }
     }
 
-    private void setComposerView() {
-        final EditText composerInput = findViewById(R.id.composer_input);
-        if (composerInput == null) return;
-
-        composerInput.setOnEditorActionListener((v, actionId, event) -> {
-            sendComposerText();
-            return true;
-        });
-
-        final ImageButton composerSendButton = findViewById(R.id.composer_send_button);
-        if (composerSendButton != null) {
-            composerSendButton.setOnClickListener(v -> sendComposerText(true));
-            composerSendButton.setOnLongClickListener(v -> {
-                v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
-                sendComposerText(false);
-                final View sendHint = findViewById(R.id.composer_send_hint);
-                if (sendHint != null) sendHint.setVisibility(View.GONE);
-                return true;
-            });
-        }
-
-        mComposerKeysController = new ComposerKeysController(this, composerInput);
-    }
-
-    private void sendComposerText() {
-        sendComposerText(true);
-    }
-
-    private void sendComposerText(boolean pressEnter) {
-        final EditText composerInput = findViewById(R.id.composer_input);
-        if (composerInput == null) return;
-
-        TerminalSession session = getCurrentSession();
-        if (session != null) {
-            if (session.isRunning()) {
-                String textToSend = composerInput.getText().toString();
-                // An empty composer send is a plain Enter, even for type-only sends.
-                boolean effectivePressEnter = pressEnter || textToSend.isEmpty();
-
-                boolean[] latch = mComposerKeysController != null ?
-                    mComposerKeysController.consumeLatch() : new boolean[]{false, false, false};
-                boolean shiftLatched = latch.length > 2 && latch[2];
-                if (latch[0] || latch[1]) {
-                    if (textToSend.isEmpty()) {
-                        if (effectivePressEnter)
-                            mComposerKeysController.dispatchKey("ENTER", latch[0], latch[1], shiftLatched);
-                    } else {
-                        mComposerKeysController.dispatchKey(
-                            String.valueOf(textToSend.charAt(0)), latch[0], latch[1], shiftLatched);
-                        String rest = textToSend.substring(1);
-                        if (!rest.isEmpty() || effectivePressEnter)
-                            session.write(rest + (effectivePressEnter ? "\r" : ""));
-                    }
-                } else {
-                    if (shiftLatched && !textToSend.isEmpty())
-                        textToSend = mComposerKeysController.applyShiftTransform(textToSend.charAt(0)) +
-                            textToSend.substring(1);
-                    session.write(effectivePressEnter ? textToSend + "\r" : textToSend);
-                }
-            } else {
-                mTermuxTerminalSessionActivityClient.removeFinishedSession(session);
-            }
-            composerInput.setText("");
-        }
+    private void initKeysController() {
+        mComposerKeysController = new ComposerKeysController(this);
     }
 
     private void setSettingsButtonView() {
@@ -614,17 +563,10 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
 
 
-    @Override
-    public boolean dispatchTouchEvent(MotionEvent event) {
-        if (mComposerKeysController != null)
-            mComposerKeysController.dismissFanIfOutsideTouch(event);
-        return super.dispatchTouchEvent(event);
-    }
-
     @SuppressLint("RtlHardcoded")
     @Override
     public void onBackPressed() {
-        if (mComposerKeysController != null && mComposerKeysController.isFanOpen()) {
+        if (mComposerKeysController != null && mComposerKeysController.isPopOpen()) {
             mComposerKeysController.cancelActiveTouches();
         } else if (getDrawer().isDrawerOpen(Gravity.LEFT)) {
             getDrawer().closeDrawers();

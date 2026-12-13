@@ -3,13 +3,16 @@ package com.termux.app.terminal.io;
 import android.graphics.drawable.ColorDrawable;
 import android.os.Handler;
 import android.os.Looper;
-import android.provider.Settings;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.RelativeSizeSpan;
+import android.text.style.UnderlineSpan;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
 import android.widget.Button;
-import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.PopupWindow;
 import android.widget.TextView;
@@ -22,13 +25,22 @@ import com.termux.app.TermuxActivity;
 import com.termux.shared.termux.extrakeys.SpecialButton;
 
 /**
- * Quiet Terminal keys row: fixed 8x2 always-visible row from the
- * terminal prototype, with a hold-and-slide flick fan on the symbol
- * keys that carry variants, auto-repeat on held navigation keys, and
- * tap/hold actions on the sessions key. Named keys dispatch through
- * the existing extra-keys handling; printable keys insert into the
- * composer when it is focused and otherwise go to the session.
- * Ctrl/Alt/Shift latch for the next key, flick, or composer send.
+ * Quiet Terminal keys row, ported from `terminal (2).html`: fixed 8x2
+ * always-visible row where every key shows an up variant (small, on top)
+ * and a down variant (small, below) around its base label.
+ *
+ * Tap = base key. Hold (~280ms) or slide >18dp up/down opens the single
+ * `#pop` popup above the key (up / base / down rows, leaf-selected);
+ * release on a variant performs it, release back on the centre (or a
+ * sideways cancel in the prototype's model) does nothing, and a tap that
+ * never opened the popup fires the base key. There is no separate
+ * composer input: base and variant keys always dispatch to the terminal
+ * session through the existing extra-keys handling.
+ *
+ * Variants follow the prototype's `perform()`: `^X` is Ctrl+X, `new`
+ * creates a session, `theme` toggles night mode, anything else is
+ * inserted/dispatched literally. Every variant perform clears any
+ * active ctrl/alt/shift latch, as does a base tap.
  */
 public class ComposerKeysController {
 
@@ -38,66 +50,46 @@ public class ComposerKeysController {
         final String mLabel;
         final KeyType mType;
         final String mDispatchKey;
-        final char mUpVariant;
-        final char mDownVariant;
-        final boolean mRepeat;
+        final String mUpVariant;
+        final String mDownVariant;
 
-        KeyDef(String label, KeyType type, String dispatchKey) {
-            this(label, type, dispatchKey, (char) 0, (char) 0, false);
-        }
-
-        KeyDef(String label, KeyType type, String dispatchKey, char upVariant, char downVariant) {
-            this(label, type, dispatchKey, upVariant, downVariant, false);
-        }
-
-        KeyDef(String label, KeyType type, String dispatchKey, boolean repeat) {
-            this(label, type, dispatchKey, (char) 0, (char) 0, repeat);
-        }
-
-        private KeyDef(String label, KeyType type, String dispatchKey,
-                       char upVariant, char downVariant, boolean repeat) {
+        KeyDef(String label, KeyType type, String dispatchKey, String upVariant, String downVariant) {
             mLabel = label;
             mType = type;
             mDispatchKey = dispatchKey;
             mUpVariant = upVariant;
             mDownVariant = downVariant;
-            mRepeat = repeat;
-        }
-
-        boolean hasVariants() {
-            return mUpVariant != 0 || mDownVariant != 0;
         }
     }
 
+    // Order and variants mirror the prototype's keys markup + MORE map.
     private static final KeyDef[][] ROWS = new KeyDef[][]{
         {
-            new KeyDef("esc", KeyType.SPECIAL, "ESC", '`', '~'),
-            new KeyDef("/", KeyType.PRINTABLE, null, '|', '\\'),
-            new KeyDef("-", KeyType.PRINTABLE, null, '^', '_'),
-            new KeyDef("home", KeyType.SPECIAL, "HOME"),
-            new KeyDef("end", KeyType.SPECIAL, "END"),
-            new KeyDef("↑", KeyType.SPECIAL, "UP", true),
-            new KeyDef("pgup", KeyType.SPECIAL, "PGUP", true),
-            new KeyDef("≡", KeyType.MENU, null),
+            new KeyDef("esc", KeyType.SPECIAL, "ESC", "~", "`"),
+            new KeyDef("/", KeyType.PRINTABLE, null, "|", "\\"),
+            new KeyDef("-", KeyType.PRINTABLE, null, "_", "="),
+            new KeyDef("home", KeyType.SPECIAL, "HOME", "\"", "'"),
+            new KeyDef("↑", KeyType.SPECIAL, "UP", "^R", "!!"),
+            new KeyDef("end", KeyType.SPECIAL, "END", "&", ";"),
+            new KeyDef("pgup", KeyType.SPECIAL, "PGUP", ">", "<"),
+            new KeyDef("≡", KeyType.MENU, null, "new", "theme"),
         },
         {
-            new KeyDef("tab", KeyType.SPECIAL, "TAB"),
-            new KeyDef("ctrl", KeyType.LATCH_CTRL, null),
-            new KeyDef("alt", KeyType.LATCH_ALT, null),
-            new KeyDef("shift", KeyType.LATCH_SHIFT, null),
-            new KeyDef("←", KeyType.SPECIAL, "LEFT", true),
-            new KeyDef("↓", KeyType.SPECIAL, "DOWN", true),
-            new KeyDef("→", KeyType.SPECIAL, "RIGHT", true),
-            new KeyDef("pgdn", KeyType.SPECIAL, "PGDN", true),
+            new KeyDef("tab", KeyType.SPECIAL, "TAB", "*", "!"),
+            new KeyDef("ctrl", KeyType.LATCH_CTRL, null, "^C", "^L"),
+            new KeyDef("alt", KeyType.LATCH_ALT, null, "$", "#"),
+            new KeyDef("shift", KeyType.LATCH_SHIFT, null, "(", ")"),
+            new KeyDef("←", KeyType.SPECIAL, "LEFT", "{", "}"),
+            new KeyDef("↓", KeyType.SPECIAL, "DOWN", "[", "]"),
+            new KeyDef("→", KeyType.SPECIAL, "RIGHT", "&&", "~/"),
+            new KeyDef("pgdn", KeyType.SPECIAL, "PGDN", "..", "./"),
         }
     };
 
-    private static final long FAN_HOLD_MS = 300;
-    private static final long REPEAT_INITIAL_MS = 300;
-    private static final long REPEAT_MS = 80;
+    private static final long FAN_HOLD_MS = 280;
+    private static final int FAN_SLIDE_DP = 18;
 
     private final TermuxActivity mActivity;
-    private final EditText mComposerInput;
     private final Handler mHandler = new Handler(Looper.getMainLooper());
 
     private boolean mCtrlLatched;
@@ -108,46 +100,24 @@ public class ComposerKeysController {
     private Button mAltButton;
     private Button mShiftButton;
 
-    // Flick-fan state (single active touch at a time).
-    private PopupWindow mFanPopup;
-    private TextView mTopGhost;
-    private TextView mBottomGhost;
+    // Flick-fan / #pop state (single active touch at a time).
+    private PopupWindow mPopPopup;
+    private TextView[] mPopRows;
     private KeyDef mFanDef;
     private Button mFanButton;
     private boolean mFanOpen;
-    private boolean mFanPersistent;
-    private boolean mFanCancelled;
-    private boolean mFanPendingCancelled;
-    private int mFanSelection; // 1 = up, -1 = down, 0 = centre/base
-    private float mAnchorCenterX;
-    private float mAnchorCenterY;
-    private int mFanGhostWidthPx;
+    private int mFanChoice = 1; // 0 = up, 1 = centre/base, 2 = down (popup row indexes)
+    private float mFanStartY;
     private int mFanPointerId = -1;
     private boolean mFanTouchActive;
 
-    private final Runnable mPendingFanRunnable = () -> {
-        if (mFanButton != null && mFanDef != null && !mFanPendingCancelled)
-            openFan(mFanButton, mFanDef);
+    private final Runnable mShowPopRunnable = () -> {
+        if (mFanTouchActive && mFanButton != null && mFanDef != null)
+            showPop();
     };
 
-    // Auto-repeat state.
-    private KeyDef mRepeatDef;
-    private Button mRepeatButton;
-    private boolean mRepeatFired;
-    private int mRepeatPointerId = -1;
-    private final Runnable mRepeatRunnable = new Runnable() {
-        @Override
-        public void run() {
-            if (mRepeatDef == null) return;
-            dispatchKey(mRepeatDef.mDispatchKey, consumeLatch());
-            mRepeatFired = true;
-            mHandler.postDelayed(this, REPEAT_MS);
-        }
-    };
-
-    public ComposerKeysController(TermuxActivity activity, EditText composerInput) {
+    public ComposerKeysController(TermuxActivity activity) {
         mActivity = activity;
-        mComposerInput = composerInput;
 
         LinearLayout row1 = activity.findViewById(R.id.composer_keys_row);
         LinearLayout row2 = activity.findViewById(R.id.composer_keys_row_2);
@@ -178,45 +148,66 @@ public class ComposerKeysController {
 
     private Button createKeyButton(KeyDef def) {
         Button button = new Button(mActivity);
-        button.setText(def.mLabel);
-        button.setContentDescription(def.mType == KeyType.MENU ?
-            mActivity.getString(R.string.action_open_sessions) : def.mLabel);
+        button.setTag(def);
+        button.setText(buildKeyLabel(def, false));
+        button.setContentDescription(buildDescription(def));
         button.setAllCaps(false);
         button.setBackgroundResource(R.drawable.qt_keys_background_selector);
         button.setTextColor(ContextCompat.getColor(mActivity, R.color.qt_mute));
         button.setTypeface(ResourcesCompat.getFont(mActivity, R.font.qt_jetbrains_mono));
         button.setTextSize(11.5f);
+        button.setGravity(Gravity.CENTER);
+        button.setIncludeFontPadding(false);
+        button.setLineSpacingMultiplier(1.15f);
         button.setPadding(0, 0, 0, 0);
         button.setMinWidth(0);
         button.setMinHeight(0);
         button.setFocusable(false);
 
-        if (def.hasVariants()) {
-            android.graphics.drawable.Drawable indicator =
-                ContextCompat.getDrawable(mActivity, R.drawable.qt_variant_indicator);
-            if (indicator != null) {
-                button.setCompoundDrawablesRelative(null, null, indicator, null);
-                button.setCompoundDrawablePadding(Math.round(2 * button.getResources()
-                    .getDisplayMetrics().density));
-            }
-            // Click fallback for accessibility (TalkBack/switch/D-pad activation);
-            // the touch listener consumes real touches so this never double-fires.
-            button.setOnClickListener(v -> performKeyAction(def, null));
-            button.setOnTouchListener((v, event) -> onFanTouch(def, button, event));
-        } else if (def.mRepeat) {
-            button.setOnClickListener(v -> performKeyAction(def, null));
-            button.setOnTouchListener((v, event) -> onRepeatTouch(def, button, event));
-        } else if (def.mType == KeyType.MENU) {
-            button.setOnClickListener(v -> mActivity.getDrawer().openDrawer(Gravity.LEFT));
-            button.setOnLongClickListener(v -> {
-                v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
-                mActivity.getTermuxTerminalSessionClient().addNewSession(false, null);
-                return true;
-            });
-        } else {
-            button.setOnClickListener(v -> performKeyAction(def, null));
-        }
+        // Every key carries variants, so every key gets the flick-fan touch
+        // handling (it subsumes the old auto-repeat/menu-long-press keys).
+        // The touch listener consumes real touches, so this click handler
+        // only fires for accessibility / hardware-keyboard activation.
+        button.setOnClickListener(v -> performKeyAction(def));
+        button.setOnTouchListener((v, event) -> onFanTouch(def, button, event));
         return button;
+    }
+
+    private String buildDescription(KeyDef def) {
+        String base = def.mType == KeyType.MENU
+            ? mActivity.getString(R.string.action_open_sessions) : def.mLabel;
+        return base + ", hold and slide up for " + def.mUpVariant
+            + ", down for " + def.mDownVariant;
+    }
+
+    /** Three-line label from the prototype: small up, base, small down. */
+    private CharSequence buildKeyLabel(KeyDef def, boolean latched) {
+        SpannableStringBuilder label = new SpannableStringBuilder(
+            def.mUpVariant + "\n" + def.mLabel + "\n" + def.mDownVariant);
+
+        int upEnd = def.mUpVariant.length();
+        int baseStart = upEnd + 1;
+        int baseEnd = baseStart + def.mLabel.length();
+        int downStart = baseEnd + 1;
+
+        int baseColor = ContextCompat.getColor(mActivity,
+            latched ? R.color.qt_on_leaf : R.color.qt_mute);
+        int smallColor = withAlpha(baseColor, latched ? 0.8f : 0.55f);
+
+        label.setSpan(new RelativeSizeSpan(0.78f), 0, upEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        label.setSpan(new RelativeSizeSpan(0.78f), downStart, label.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        label.setSpan(new ForegroundColorSpan(smallColor), 0, upEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        label.setSpan(new ForegroundColorSpan(smallColor), downStart, label.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        label.setSpan(new ForegroundColorSpan(baseColor), baseStart, baseEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        if (latched)
+            // Non-colour cue so the latched state does not rely on colour alone.
+            label.setSpan(new UnderlineSpan(), baseStart, baseEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        return label;
+    }
+
+    private static int withAlpha(int color, float alpha) {
+        int a = Math.round(alpha * 255);
+        return (color & 0x00FFFFFF) | (a << 24);
     }
 
     private int dp(float value) {
@@ -225,11 +216,8 @@ public class ComposerKeysController {
 
     // ---- key actions -------------------------------------------------
 
-    private void performKeyAction(KeyDef def, Character variant) {
-        if (variant != null) {
-            handlePrintable(variant.charValue());
-            return;
-        }
+    /** Base-key tap (prototype `tap()` minus the input-insertion paths). */
+    private void performKeyAction(KeyDef def) {
         switch (def.mType) {
             case LATCH_CTRL:
                 mCtrlLatched = !mCtrlLatched;
@@ -255,6 +243,21 @@ public class ComposerKeysController {
         }
     }
 
+    /** Prototype `perform(x)`: ^X = Ctrl+X, new/theme actions, else literal. Always unlatches. */
+    private void performVariant(String variant) {
+        if (variant.length() == 2 && variant.charAt(0) == '^') {
+            dispatchKey(String.valueOf(Character.toLowerCase(variant.charAt(1))),
+                true, false, false);
+        } else if ("new".equals(variant)) {
+            mActivity.getTermuxTerminalSessionClient().addNewSession(false, null);
+        } else if ("theme".equals(variant)) {
+            mActivity.toggleNightMode();
+        } else {
+            dispatchKey(variant, false, false, false);
+        }
+        consumeLatch();
+    }
+
     private void handlePrintable(char c) {
         if (mCtrlLatched || mAltLatched) {
             dispatchKey(String.valueOf(c), consumeLatch());
@@ -262,20 +265,10 @@ public class ComposerKeysController {
         }
         if (mShiftLatched) {
             consumeLatch();
-            insertOrDispatch(applyShiftTransform(c));
+            dispatchKey(String.valueOf(applyShiftTransform(c)), false, false, false);
             return;
         }
-        insertOrDispatch(c);
-    }
-
-    private void insertOrDispatch(char c) {
-        if (mComposerInput != null && mComposerInput.hasFocus()) {
-            int start = Math.max(0, mComposerInput.getSelectionStart());
-            int end = Math.max(start, mComposerInput.getSelectionEnd());
-            mComposerInput.getText().replace(start, end, String.valueOf(c));
-        } else {
-            dispatchKey(String.valueOf(c), false, false, false);
-        }
+        dispatchKey(String.valueOf(c), false, false, false);
     }
 
     /** Prototype shift transform for symbol keys, uppercase fallback for letters. */
@@ -351,62 +344,52 @@ public class ComposerKeysController {
 
     private void updateLatchButton(Button button, boolean active) {
         if (button == null) return;
-        button.setBackgroundResource(active ?
-            R.drawable.qt_keys_background_active : R.drawable.qt_keys_background_selector);
-        button.setTextColor(ContextCompat.getColor(mActivity,
+        button.setBackgroundResource(active
+            ? R.drawable.qt_keys_background_active : R.drawable.qt_keys_background_selector);
+        KeyDef def = button.getTag() instanceof KeyDef ? (KeyDef) button.getTag() : null;
+        if (def != null) button.setText(buildKeyLabel(def, active));
+        else button.setTextColor(ContextCompat.getColor(mActivity,
             active ? R.color.qt_on_leaf : R.color.qt_mute));
-        // Non-colour cue so the latched state does not rely on colour alone.
-        button.getPaint().setUnderlineText(active);
         button.invalidate();
     }
 
-    // ---- flick fan ---------------------------------------------------
+    private void restoreButtonBackground(KeyDef def, Button button) {
+        if (button == null) return;
+        boolean latched = def != null
+            && ((def.mType == KeyType.LATCH_CTRL && mCtrlLatched)
+            || (def.mType == KeyType.LATCH_ALT && mAltLatched)
+            || (def.mType == KeyType.LATCH_SHIFT && mShiftLatched));
+        button.setBackgroundResource(latched
+            ? R.drawable.qt_keys_background_active : R.drawable.qt_keys_background_selector);
+    }
+
+    // ---- flick fan / #pop ---------------------------------------------
 
     private boolean onFanTouch(KeyDef def, Button button, MotionEvent event) {
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
                 if (mFanTouchActive) return true;
-                if (mFanOpen && mFanPersistent) {
-                    // Tapping the anchor again closes a persistent fan.
-                    cancelActiveTouches();
-                    return true;
-                }
-                mHandler.removeCallbacks(mPendingFanRunnable);
+                mHandler.removeCallbacks(mShowPopRunnable);
                 mFanDef = def;
                 mFanButton = button;
                 mFanTouchActive = true;
                 mFanPointerId = event.getPointerId(0);
-                int[] downLoc = new int[2];
-                button.getLocationOnScreen(downLoc);
-                mAnchorCenterX = downLoc[0] + button.getWidth() / 2f;
-                mAnchorCenterY = downLoc[1] + button.getHeight() / 2f;
+                mFanStartY = event.getRawY();
                 mFanOpen = false;
-                mFanSelection = 0;
-                mFanCancelled = false;
-                mFanPendingCancelled = false;
+                mFanChoice = 1;
                 button.setBackgroundResource(R.drawable.qt_keys_background_pressed);
-                mHandler.postDelayed(mPendingFanRunnable, FAN_HOLD_MS);
+                mHandler.postDelayed(mShowPopRunnable, FAN_HOLD_MS);
                 return true;
             case MotionEvent.ACTION_MOVE:
                 if (!mFanTouchActive) return true;
-                if (!mFanOpen) {
-                    if (Math.abs(event.getRawY() - mAnchorCenterY) > dp(48) ||
-                        Math.abs(event.getRawX() - mAnchorCenterX) > dp(48)) {
-                        mFanPendingCancelled = true;
-                        mHandler.removeCallbacks(mPendingFanRunnable);
-                    }
-                    return true;
+                float dy = event.getRawY() - mFanStartY;
+                int threshold = dp(FAN_SLIDE_DP);
+                int choice = dy < -threshold ? 0 : dy > threshold ? 2 : 1;
+                if (choice != mFanChoice) {
+                    mFanChoice = choice;
+                    if (choice != 1) showPop();
                 }
-                if (mFanPersistent) return true;
-                if (Math.abs(event.getRawX() - mAnchorCenterX) > dp(72)) {
-                    mFanCancelled = true;
-                    updateFanSelection(0);
-                    return true;
-                }
-                mFanCancelled = false;
-                float dy = event.getRawY() - mAnchorCenterY;
-                int threshold = dp(28);
-                updateFanSelection(dy < -threshold ? 1 : dy > threshold ? -1 : 0);
+                if (mFanOpen) updatePopSelection();
                 return true;
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_POINTER_UP:
@@ -423,282 +406,129 @@ public class ComposerKeysController {
     }
 
     private void finishFanTouch(KeyDef def, Button button, boolean systemCancel) {
-        mHandler.removeCallbacks(mPendingFanRunnable);
-        restoreFanButtonBackground();
+        mHandler.removeCallbacks(mShowPopRunnable);
+        boolean wasOpen = mFanOpen;
+        int choice = mFanChoice;
+        restoreButtonBackground(def, button);
         mFanTouchActive = false;
         mFanPointerId = -1;
-        if (systemCancel) {
-            dismissFan();
-        } else if (mFanOpen) {
-            if (!mFanPersistent) {
-                if (!mFanCancelled) {
-                    if (mFanSelection == 1 && def.mUpVariant != 0) {
-                        button.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
-                        performKeyAction(def, def.mUpVariant);
-                    } else if (mFanSelection == -1 && def.mDownVariant != 0) {
-                        button.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
-                        performKeyAction(def, def.mDownVariant);
-                    } else {
-                        performKeyAction(def, null);
-                    }
-                }
-                dismissFan();
-            } else {
-                // Persistent fan stays open for ghost taps; def/button retained
-                // until a ghost is tapped or the fan is cancelled.
-                return;
-            }
-        } else if (!mFanPendingCancelled) {
-            performKeyAction(def, null);
-        }
-        if (!mFanOpen) {
-            mFanDef = null;
-            mFanButton = null;
-        }
+        dismissPop();
+        mFanDef = null;
+        mFanButton = null;
+        if (systemCancel) return;
+
+        if (choice == 0) performVariant(def.mUpVariant);
+        else if (choice == 2) performVariant(def.mDownVariant);
+        else if (!wasOpen) performKeyAction(def);
+        // Opened and released back on the centre: prototype does nothing.
     }
 
-    private void restoreFanButtonBackground() {
-        // Fan buttons are never latch buttons, so the selector is always right here.
-        if (mFanButton != null)
-            mFanButton.setBackgroundResource(R.drawable.qt_keys_background_selector);
+    private void showPop() {
+        if (mFanOpen || mFanButton == null || mFanDef == null) return;
+        ensurePop();
+
+        mPopRows[0].setText(mFanDef.mUpVariant);
+        mPopRows[1].setText(mFanDef.mLabel);
+        mPopRows[2].setText(mFanDef.mDownVariant);
+
+        View root = mPopPopup.getContentView();
+        int widthPx = dp(52);
+        root.measure(View.MeasureSpec.makeMeasureSpec(widthPx, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+        int popupHeight = root.getMeasuredHeight();
+
+        View decor = mActivity.getWindow().getDecorView();
+        int[] buttonLoc = new int[2];
+        mFanButton.getLocationOnScreen(buttonLoc);
+        int[] decorLoc = new int[2];
+        decor.getLocationOnScreen(decorLoc);
+
+        int minX = dp(4);
+        int maxX = Math.max(minX, decor.getWidth() - dp(4) - widthPx);
+        int x = Math.round(buttonLoc[0] + mFanButton.getWidth() / 2f - widthPx / 2f) - decorLoc[0];
+        x = Math.max(minX, Math.min(maxX, x));
+        int y = buttonLoc[1] - decorLoc[1] - popupHeight - dp(8);
+        y = Math.max(dp(4), y);
+
+        if (mPopPopup.isShowing()) {
+            mPopPopup.update(x, y, widthPx, popupHeight);
+        } else {
+            mPopPopup.setWidth(widthPx);
+            mPopPopup.setHeight(popupHeight);
+            mPopPopup.showAtLocation(decor, Gravity.NO_GRAVITY, x, y);
+        }
+
+        mFanOpen = true;
+        updatePopSelection();
+        mFanButton.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
     }
 
-    private void openFan(Button button, KeyDef def) {
-        dismissFan();
-
-        int[] loc = new int[2];
-        button.getLocationOnScreen(loc);
-        mAnchorCenterX = loc[0] + button.getWidth() / 2f;
-        mAnchorCenterY = loc[1] + button.getHeight() / 2f;
-        mFanGhostWidthPx = Math.max(button.getWidth(), dp(56));
-        mFanPersistent = isReducedMotionActive();
+    private void ensurePop() {
+        if (mPopPopup != null) return;
 
         LinearLayout root = new LinearLayout(mActivity);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setGravity(Gravity.CENTER_HORIZONTAL);
+        root.setPadding(dp(4), dp(4), dp(4), dp(4));
+        root.setBackgroundResource(R.drawable.qt_keys_pop_background);
 
-        mTopGhost = createGhost(def.mUpVariant);
-        mBottomGhost = createGhost(def.mDownVariant);
+        mPopRows = new TextView[3];
+        for (int i = 0; i < mPopRows.length; i++) {
+            TextView row = new TextView(mActivity);
+            row.setGravity(Gravity.CENTER);
+            row.setSingleLine(true);
+            row.setTextSize(14f);
+            row.setTypeface(ResourcesCompat.getFont(mActivity, R.font.qt_jetbrains_mono));
+            row.setTextColor(ContextCompat.getColor(mActivity, R.color.qt_ink));
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(36));
+            params.gravity = Gravity.CENTER_HORIZONTAL;
+            row.setLayoutParams(params);
+            mPopRows[i] = row;
+            root.addView(row);
+        }
 
-        root.addView(mTopGhost);
-        root.addView(createStem());
-        root.addView(new View(mActivity), centeredParams(dp(42)));
-        root.addView(createStem());
-        root.addView(mBottomGhost);
+        mPopPopup = new PopupWindow(root, dp(52),
+            LinearLayout.LayoutParams.WRAP_CONTENT, false);
+        mPopPopup.setBackgroundDrawable(new ColorDrawable(0));
+        mPopPopup.setTouchable(false);
+        mPopPopup.setOutsideTouchable(false);
+        mPopPopup.setElevation(dp(6));
+    }
 
-        root.measure(View.MeasureSpec.makeMeasureSpec(mFanGhostWidthPx, View.MeasureSpec.EXACTLY),
-            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
-        int popupHeight = root.getMeasuredHeight();
-
-        mFanPopup = new PopupWindow(root, mFanGhostWidthPx, popupHeight, false);
-        mFanPopup.setBackgroundDrawable(new ColorDrawable(0));
-        mFanPopup.setOutsideTouchable(false);
-        mFanPopup.setFocusable(false);
-
-        View decor = mActivity.getWindow().getDecorView();
-        int[] decorLoc = new int[2];
-        decor.getLocationOnScreen(decorLoc);
-        int x = Math.round(mAnchorCenterX - mFanGhostWidthPx / 2f) - decorLoc[0];
-        int y = Math.round(mAnchorCenterY - popupHeight / 2f) - decorLoc[1];
-        mFanPopup.showAtLocation(decor, Gravity.NO_GRAVITY, x, y);
-
-        mFanOpen = true;
-        mFanSelection = 0;
-        updateFanSelection(0);
-        button.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
-
-        if (mFanPersistent) {
-            if (def.mUpVariant != 0)
-                mTopGhost.setOnClickListener(v -> {
-                    restoreFanButtonBackground();
-                    mFanPendingCancelled = true;
-                    performKeyAction(def, def.mUpVariant);
-                    dismissFan();
-                    mFanDef = null;
-                    mFanButton = null;
-                });
-            if (def.mDownVariant != 0)
-                mBottomGhost.setOnClickListener(v -> {
-                    restoreFanButtonBackground();
-                    mFanPendingCancelled = true;
-                    performKeyAction(def, def.mDownVariant);
-                    dismissFan();
-                    mFanDef = null;
-                    mFanButton = null;
-                });
+    private void updatePopSelection() {
+        if (mPopRows == null) return;
+        int ink = ContextCompat.getColor(mActivity, R.color.qt_ink);
+        int bg = ContextCompat.getColor(mActivity, R.color.qt_bg);
+        for (int i = 0; i < mPopRows.length; i++) {
+            boolean selected = mFanOpen && i == mFanChoice;
+            mPopRows[i].setBackgroundResource(selected
+                ? R.drawable.qt_keys_pop_row_background : 0);
+            mPopRows[i].setTextColor(selected ? bg : ink);
         }
     }
 
-    private LinearLayout.LayoutParams centeredParams(int heightPx) {
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT, heightPx);
-        params.gravity = Gravity.CENTER_HORIZONTAL;
-        return params;
-    }
-
-    private View createStem() {
-        View stem = new View(mActivity);
-        stem.setBackgroundColor(ContextCompat.getColor(mActivity, R.color.qt_line));
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(2), dp(12));
-        params.gravity = Gravity.CENTER_HORIZONTAL;
-        stem.setLayoutParams(params);
-        return stem;
-    }
-
-    private TextView createGhost(char variant) {
-        TextView ghost = new TextView(mActivity);
-        ghost.setText(String.valueOf(variant));
-        ghost.setGravity(Gravity.CENTER);
-        ghost.setTextSize(16);
-        ghost.setTypeface(ResourcesCompat.getFont(mActivity, R.font.qt_jetbrains_mono));
-        ghost.setBackgroundResource(R.drawable.qt_keys_background);
-        ghost.setTextColor(ContextCompat.getColor(mActivity, R.color.qt_ink));
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-            mFanGhostWidthPx, dp(48));
-        params.gravity = Gravity.CENTER_HORIZONTAL;
-        ghost.setLayoutParams(params);
-        return ghost;
-    }
-
-    private void updateFanSelection(int selection) {
-        if (selection == mFanSelection && mFanOpen) return;
-        mFanSelection = selection;
-        if (mTopGhost != null) styleGhost(mTopGhost, selection == 1 && !mFanCancelled);
-        if (mBottomGhost != null) styleGhost(mBottomGhost, selection == -1 && !mFanCancelled);
-        if (mFanButton != null)
-            mFanButton.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
-    }
-
-    private void styleGhost(TextView ghost, boolean selected) {
-        ghost.setBackgroundResource(selected ?
-            R.drawable.qt_keys_background_active : R.drawable.qt_keys_background);
-        ghost.setTextColor(ContextCompat.getColor(mActivity,
-            selected ? R.color.qt_on_leaf : R.color.qt_ink));
-    }
-
-    private void dismissFan() {
-        if (mFanPopup != null) {
-            mFanPopup.dismiss();
-            mFanPopup = null;
-        }
+    private void dismissPop() {
+        if (mPopPopup != null && mPopPopup.isShowing())
+            mPopPopup.dismiss();
         mFanOpen = false;
-        mFanPersistent = false;
-        mFanCancelled = false;
-        mFanSelection = 0;
-        mTopGhost = null;
-        mBottomGhost = null;
-    }
-
-    private boolean isReducedMotionActive() {
-        try {
-            float scale = Settings.Global.getFloat(mActivity.getContentResolver(),
-                Settings.Global.ANIMATOR_DURATION_SCALE, 1f);
-            return scale == 0f;
-        } catch (Exception e) {
-            return false;
-        }
-    }
-
-    // ---- auto-repeat ---------------------------------------------------
-
-    private boolean onRepeatTouch(KeyDef def, Button button, MotionEvent event) {
-        switch (event.getActionMasked()) {
-            case MotionEvent.ACTION_DOWN:
-                if (mRepeatPointerId != -1) return true;
-                mHandler.removeCallbacks(mRepeatRunnable);
-                mRepeatDef = def;
-                mRepeatButton = button;
-                mRepeatFired = false;
-                mRepeatPointerId = event.getPointerId(0);
-                button.setBackgroundResource(R.drawable.qt_keys_background_pressed);
-                mHandler.postDelayed(mRepeatRunnable, REPEAT_INITIAL_MS);
-                return true;
-            case MotionEvent.ACTION_UP:
-            case MotionEvent.ACTION_POINTER_UP:
-                if (event.getPointerId(event.getActionIndex()) != mRepeatPointerId)
-                    return true;
-                finishRepeatTouch(def, button, true);
-                return true;
-            case MotionEvent.ACTION_MOVE:
-                // Keep repeating through finger jitter while held.
-                return true;
-            case MotionEvent.ACTION_CANCEL:
-            default:
-                finishRepeatTouch(def, button, false);
-                return true;
-        }
-    }
-
-    private void finishRepeatTouch(KeyDef def, Button button, boolean commitTap) {
-        mHandler.removeCallbacks(mRepeatRunnable);
-        button.setBackgroundResource(R.drawable.qt_keys_background_selector);
-        mRepeatPointerId = -1;
-        mRepeatDef = null;
-        mRepeatButton = null;
-        if (commitTap && !mRepeatFired) performKeyAction(def, null);
-        mRepeatFired = false;
+        mFanChoice = 1;
     }
 
     // ---- lifecycle -----------------------------------------------------
 
-    public boolean isFanOpen() {
+    public boolean isPopOpen() {
         return mFanOpen;
     }
 
-    /** Cancel any pending fan/repeat and dismiss the fan popup. Safe to call anytime. */
+    /** Cancel any pending fan and dismiss the popup. Safe to call anytime. */
     public void cancelActiveTouches() {
-        mHandler.removeCallbacks(mPendingFanRunnable);
-        mHandler.removeCallbacks(mRepeatRunnable);
-        restoreFanButtonBackground();
-        dismissFan();
+        mHandler.removeCallbacks(mShowPopRunnable);
+        if (mFanButton != null) restoreButtonBackground(mFanDef, mFanButton);
+        dismissPop();
         mFanDef = null;
         mFanButton = null;
         mFanTouchActive = false;
         mFanPointerId = -1;
-        mFanPendingCancelled = false;
-        if (mRepeatButton != null)
-            mRepeatButton.setBackgroundResource(R.drawable.qt_keys_background_selector);
-        mRepeatDef = null;
-        mRepeatButton = null;
-        mRepeatPointerId = -1;
-        mRepeatFired = false;
-    }
-
-    /**
-     * For a persistent fan, dismiss it when a touch lands outside both
-     * ghost pills. Returns true if the fan was dismissed by this event.
-     * Ghost taps go to the popup window and never reach the activity.
-     */
-    public boolean dismissFanIfOutsideTouch(MotionEvent event) {
-        if (!mFanOpen || !mFanPersistent) return false;
-        // Only a fresh touch can dismiss: the anchor finger's own MOVE/UP
-        // (still held at the anchor between the ghosts) must never cancel
-        // the fan before ghost taps can happen.
-        if (event.getActionMasked() != MotionEvent.ACTION_DOWN) return false;
-        if (event.getPointerId(0) == mFanPointerId) return false;
-
-        float x = event.getRawX();
-        float y = event.getRawY();
-
-        // Touches on the anchor button toggle the fan closed in its listener.
-        if (mFanButton != null) {
-            int[] loc = new int[2];
-            mFanButton.getLocationOnScreen(loc);
-            if (x >= loc[0] && x <= loc[0] + mFanButton.getWidth() &&
-                y >= loc[1] && y <= loc[1] + mFanButton.getHeight())
-                return false;
-        }
-
-        TextView[] ghosts = new TextView[]{mTopGhost, mBottomGhost};
-        for (TextView ghost : ghosts) {
-            if (ghost == null) continue;
-            int[] loc = new int[2];
-            ghost.getLocationOnScreen(loc);
-            if (x >= loc[0] && x <= loc[0] + ghost.getWidth() &&
-                y >= loc[1] && y <= loc[1] + ghost.getHeight())
-                return false;
-        }
-        cancelActiveTouches();
-        return true;
     }
 }

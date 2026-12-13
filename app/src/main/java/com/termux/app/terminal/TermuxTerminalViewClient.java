@@ -606,13 +606,8 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
         mActivity.getTerminalView().setOnFocusChangeListener(new View.OnFocusChangeListener() {
             @Override
             public void onFocusChange(View view, boolean hasFocus) {
-                // Force show soft keyboard if TerminalView or composer input view has
-                // focus and close it if they don't
-                boolean textInputViewHasFocus = false;
-                final View composerInputView = mActivity.findViewById(R.id.composer_input);
-                if (composerInputView != null && composerInputView.hasFocus()) textInputViewHasFocus = true;
-
-                if (hasFocus || textInputViewHasFocus) {
+                // Force show soft keyboard if TerminalView has focus and close it if it doesn't
+                if (hasFocus) {
                     if (mShowSoftKeyboardIgnoreOnce) {
                         mShowSoftKeyboardIgnoreOnce = false; return;
                     }
@@ -621,29 +616,21 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
                     Logger.logVerbose(LOG_TAG, "Hiding soft keyboard on focus change");
                 }
 
-                KeyboardUtils.setSoftKeyboardVisibility(getShowSoftKeyboardRunnable(), mActivity, mActivity.getTerminalView(), hasFocus || textInputViewHasFocus);
+                KeyboardUtils.setSoftKeyboardVisibility(getShowSoftKeyboardRunnable(), mActivity, mActivity.getTerminalView(), hasFocus);
             }
         });
 
         // Do not force show soft keyboard if termux-reload-settings command was run with hardware keyboard
         // or soft keyboard is to be hidden or is disabled
         if (!isReloadTermuxProperties && !noShowKeyboard) {
-            final View composerInputView = mActivity.findViewById(R.id.composer_input);
-            if (composerInputView != null && composerInputView.hasFocus()) {
-                // Keep focus in the composer (e.g. staged text) instead of
-                // stealing it back to the terminal on resume; just show the keyboard.
-                Logger.logVerbose(LOG_TAG, "Composer has focus, showing soft keyboard without stealing focus");
-                composerInputView.postDelayed(getShowSoftKeyboardRunnable(), 300);
-            } else {
-                // Request focus for TerminalView
-                // Also show the keyboard, since onFocusChange will not be called if TerminalView already
-                // had focus on startup to show the keyboard, like when opening url with context menu
-                // "Select URL" long press and returning to Termux app with back button. This
-                // will also show keyboard even if it was closed before opening url. #2111
-                Logger.logVerbose(LOG_TAG, "Requesting TerminalView focus and showing soft keyboard");
-                mActivity.getTerminalView().requestFocus();
-                mActivity.getTerminalView().postDelayed(getShowSoftKeyboardRunnable(), 300);
-            }
+            // Request focus for TerminalView
+            // Also show the keyboard, since onFocusChange will not be called if TerminalView already
+            // had focus on startup to show the keyboard, like when opening url with context menu
+            // "Select URL" long press and returning to Termux app with back button. This
+            // will also show keyboard even if it was closed before opening url. #2111
+            Logger.logVerbose(LOG_TAG, "Requesting TerminalView focus and showing soft keyboard");
+            mActivity.getTerminalView().requestFocus();
+            mActivity.getTerminalView().postDelayed(getShowSoftKeyboardRunnable(), 300);
         }
     }
 
