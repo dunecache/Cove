@@ -158,7 +158,7 @@ public class ComposerKeysController {
         button.setTextSize(11.5f);
         button.setGravity(Gravity.CENTER);
         button.setIncludeFontPadding(false);
-        button.setLineSpacingMultiplier(1.15f);
+        button.setLineSpacing(0, 1.15f);
         button.setPadding(0, 0, 0, 0);
         button.setMinWidth(0);
         button.setMinHeight(0);
