@@ -105,69 +105,6 @@
             android:paddingTop="6dp"
             android:paddingBottom="6dp">
 
-            <TextView
-                android:id="@+id/composer_send_hint"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginBottom="4dp"
-                android:fontFamily="@font/qt_plus_jakarta_sans"
-                android:gravity="end"
-                android:paddingEnd="4dp"
-                android:text="@string/hint_long_press_send"
-                android:textColor="@color/qt_mute"
-                android:textSize="11sp" />
-
-            <LinearLayout
-                android:id="@+id/composer_container"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginBottom="6dp"
-                android:background="@drawable/qt_composer_background"
-                android:orientation="horizontal"
-                android:paddingStart="8dp"
-                android:paddingTop="8dp"
-                android:paddingEnd="8dp"
-                android:paddingBottom="8dp">
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="48dp"
-                    android:fontFamily="@font/qt_jetbrains_mono"
-                    android:gravity="center_vertical"
-                    android:text="❯"
-                    android:textColor="@color/qt_leaf"
-                    android:textSize="13sp" />
-
-                <EditText
-                    android:id="@+id/composer_input"
-                    android:layout_width="0dp"
-                    android:layout_height="48dp"
-                    android:layout_weight="1"
-                    android:background="@null"
-                    android:fontFamily="@font/qt_jetbrains_mono"
-                    android:hint="@string/hint_composer_input"
-                    android:imeOptions="actionSend|flagNoFullscreen"
-                    android:importantForAutofill="no"
-                    android:inputType="text"
-                    android:maxLines="1"
-                    android:paddingHorizontal="8dp"
-                    android:textColor="@color/qt_ink"
-                    android:textColorHint="@color/qt_mute"
-                    android:textColorHighlight="@color/qt_line"
-                    android:textSize="13sp" />
-
-                <ImageButton
-                    android:id="@+id/composer_send_button"
-                    android:layout_width="48dp"
-                    android:layout_height="48dp"
-                    android:background="@drawable/qt_send_button_background"
-                    android:contentDescription="@string/action_send"
-                    android:scaleType="centerInside"
-                    android:src="@drawable/ic_send_up"
-                    android:tint="@color/qt_on_leaf" />
-
-            </LinearLayout>
-
             <View
                 android:layout_width="match_parent"
                 android:layout_height="1dp"
@@ -184,13 +121,13 @@
                 <LinearLayout
                     android:id="@+id/composer_keys_row"
                     android:layout_width="match_parent"
-                    android:layout_height="42dp"
+                    android:layout_height="48dp"
                     android:orientation="horizontal" />
 
                 <LinearLayout
                     android:id="@+id/composer_keys_row_2"
                     android:layout_width="match_parent"
-                    android:layout_height="42dp"
+                    android:layout_height="48dp"
                     android:layout_marginTop="2dp"
                     android:orientation="horizontal" />
 
