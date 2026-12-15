@@ -27,6 +27,37 @@ def build_deb(tree, dest, gzip=False):
     return dest
 
 
+def build_deb_handbuilt(tree, dest):
+    """Assemble a deb preserving DEBIAN file modes as-is on disk.
+
+    Real Termux debs ship maintainer scripts mode 0644, which
+    dpkg-deb --build refuses to (re)build; hand-assembling via tar+ar
+    reproduces that shape.
+    """
+    import tarfile
+
+    staging = tree.parent / "handbuilt"
+    staging.mkdir(parents=True, exist_ok=True)
+    ctrl_tar = staging / "control.tar.xz"
+    with tarfile.open(ctrl_tar, "w:xz") as tf:
+        for f in sorted((tree / "DEBIAN").iterdir()):
+            if f.is_file():
+                tf.add(f, arcname=f.name)
+    data_tar = staging / "data.tar.xz"
+    with tarfile.open(data_tar, "w:xz") as tf:
+        data_root = tree / "data"
+        if data_root.exists():
+            tf.add(data_root, arcname="data")
+    (staging / "debian-binary").write_text("2.0\n")
+    r = run([
+        "ar", "qcs", str(dest),
+        str(staging / "debian-binary"),
+        str(ctrl_tar), str(data_tar),
+    ])
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    return dest
+
+
 def control_text(name="fixture"):
     return (
         f"Package: {name}\n"
@@ -288,6 +319,29 @@ class CovePatchDebTest(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertNotIn("com.termux", deb_members(deb))
             self.assertIn("com.cove", deb_members(deb))
+
+    def test_maintainer_script_0644_rebuilds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            tree = tmp / "tree"
+            make_main_fixture(tree)
+            # Real Termux debs ship maintainer scripts mode 0644.
+            (tree / "DEBIAN/postinst").chmod(0o644)
+            (tree / "DEBIAN/prerm").write_text(
+                f"#!/bin/sh\necho {OLD}/files/usr/bin/tool\n"
+            )
+            (tree / "DEBIAN/prerm").chmod(0o644)
+            deb = build_deb_handbuilt(tree, tmp / "fixture.deb")
+            result = self.run_patcher(str(deb))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            ctrl = extract_control(deb, tmp / "ctrl")
+            self.assertTrue(
+                (ctrl / "postinst")
+                .read_text()
+                .replace("/./", "/")
+                .startswith("#!" + NEW + "/files/usr/bin/sh\n")
+            )
+            self.assertTrue(os.access(ctrl / "postinst", os.X_OK))
 
     def test_long_line_file(self):
         with tempfile.TemporaryDirectory() as tmp:

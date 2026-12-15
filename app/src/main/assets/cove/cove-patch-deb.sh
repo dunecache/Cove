@@ -215,8 +215,19 @@ patch_one_deb() {
     tmpdeb="$(mktemp "$(dirname -- "$deb")/.cove-patch.XXXXXX")" \
         || fail "cannot create temp deb in deb directory"
     rm -f -- "$tmpdeb" || fail "cannot clear temp deb path"
-    dpkg-deb --build -Zxz "$WORK" "$tmpdeb" >/dev/null 2>&1 \
-        || fail "dpkg-deb --build failed"
+    # Termux debs ship maintainer scripts mode 0644, but dpkg-deb --build
+    # refuses non-executable scripts. dpkg chmods them executable at
+    # install time anyway, so normalising here is behaviour-preserving.
+    local script_name
+    for script_name in postinst preinst postrm prerm config; do
+        if [ -f "$WORK/DEBIAN/$script_name" ]; then
+            chmod 0755 -- "$WORK/DEBIAN/$script_name" \
+                || fail "cannot chmod DEBIAN/$script_name"
+        fi
+    done
+    if ! dpkg-deb --build -Zxz "$WORK" "$tmpdeb" >"$SCRATCH/build.log" 2>&1; then
+        fail "dpkg-deb --build failed: $(tail -n 1 "$SCRATCH/build.log")"
+    fi
     dpkg-deb -I "$tmpdeb" >/dev/null 2>&1 || fail "rebuilt deb does not parse"
     members="$(dpkg-deb --fsys-tarfile "$tmpdeb" 2>/dev/null | tar tf - 2>/dev/null)" \
         || fail "cannot list rebuilt deb"
