@@ -343,6 +343,106 @@ class CovePatchDebTest(unittest.TestCase):
             )
             self.assertTrue(os.access(ctrl / "postinst", os.X_OK))
 
+    def test_hybrid_trees_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            tree = tmp / "tree"
+            debian = tree / "DEBIAN"
+            debian.mkdir(parents=True)
+            write(debian / "control", control_text())
+            write(tree / f"data/data/com.termux/files/usr/bin/x", b"old\n", 0o755)
+            write(tree / f"data/data/com.cove/files/usr/bin/y", b"new\n", 0o755)
+            deb = build_deb(tree, tmp / "hybrid.deb")
+            before = hashlib.sha256(deb.read_bytes()).hexdigest()
+            result = self.run_patcher(str(deb))
+            self.assertNotEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(hashlib.sha256(deb.read_bytes()).hexdigest(), before)
+
+    def test_mixed_layout_content_patched(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            tree = tmp / "tree"
+            debian = tree / "DEBIAN"
+            debian.mkdir(parents=True)
+            write(debian / "control", control_text())
+            usr = tree / "data/data/com.cove/files/usr"
+            write(usr / "bin/tool", f"home={OLD}/files/usr/bin/tool\n", 0o755)
+            os.symlink(OLD + "/files/usr/bin/tool", usr / "bin/tool-link")
+            deb = build_deb(tree, tmp / "mixed.deb")
+            result = self.run_patcher(str(deb))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            out = extract_data(deb, tmp / "out")
+            patched = out / "data/data/com.cove/files/usr/bin/tool"
+            self.assertNotIn("com.termux", patched.read_text())
+            link = out / "data/data/com.cove/files/usr/bin/tool-link"
+            self.assertEqual(
+                os.readlink(link).replace("/./", "/"), NEW + "/files/usr/bin/tool"
+            )
+
+    def test_foreign_layout_content_patched(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            tree = tmp / "tree"
+            debian = tree / "DEBIAN"
+            debian.mkdir(parents=True)
+            write(debian / "control", control_text("foreign"))
+            write(tree / "usr/bin/x", f"ref={OLD}/files/usr/lib/libx.so\n", 0o755)
+            deb = build_deb(tree, tmp / "foreign-content.deb")
+            result = self.run_patcher(str(deb))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            out = extract_data(deb, tmp / "out")
+            self.assertNotIn(
+                b"com.termux", (out / "usr/bin/x").read_bytes()
+            )
+
+    def test_readonly_dir_symlink(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            tree = tmp / "tree"
+            usr = tree / "data/data/com.termux/files/usr"
+            debian = tree / "DEBIAN"
+            debian.mkdir(parents=True)
+            write(debian / "control", control_text())
+            rodir = usr / "etc/rodir"
+            write(rodir / "tool.conf", f"x={OLD}/files/usr/etc/rodir/tool.conf\n")
+            os.symlink(OLD + "/files/usr/bin/tool", rodir / "tool-link")
+            write(usr / "bin/tool", b"bin\n", 0o755)
+            rodir.chmod(0o555)
+            deb = build_deb(tree, tmp / "rodir.deb")
+            rodir.chmod(0o755)
+            result = self.run_patcher(str(deb))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            out = extract_data(deb, tmp / "out")
+            out_rodir = out / "data/data/com.cove/files/usr/etc/rodir"
+            self.assertEqual(out_rodir.stat().st_mode & 0o777, 0o555)
+            self.assertNotIn("com.termux", (out_rodir / "tool.conf").read_text())
+            self.assertEqual(
+                os.readlink(out_rodir / "tool-link").replace("/./", "/"),
+                NEW + "/files/usr/bin/tool",
+            )
+
+    def test_tmpdir_fallback_layout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            tree = tmp / "tree"
+            make_main_fixture(tree)
+            deb = build_deb(tree, tmp / "fixture.deb")
+            # Simulate installed layout: $PREFIX/libexec/cove/<script>.
+            installed = tmp / "fakeprefix/libexec/cove/cove-patch-deb.sh"
+            installed.parent.mkdir(parents=True)
+            installed.write_bytes(SCRIPT.read_bytes())
+            env = dict(os.environ)
+            env.pop("TMPDIR", None)
+            # No COVE_TOOL_PATH: script derives $PREFIX from its installed
+            # libexec/cove location and must fall back to $PREFIX/tmp.
+            env.pop("COVE_TOOL_PATH", None)
+            result = subprocess.run(
+                ["bash", str(installed), str(deb)],
+                capture_output=True, text=True, env=env,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn("com.termux", deb_members(deb))
+
     def test_long_line_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)

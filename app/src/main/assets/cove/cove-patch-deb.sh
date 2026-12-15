@@ -38,13 +38,18 @@ CURRENT_DEB=""
 WORK=""
 SCRATCH=""
 
+cleanup_tree() {
+    local d="$1"
+    if [ -n "${d:-}" ] && [ -d "${d:-}" ]; then
+        # Payload dirs may be read-only (0555); make them removable.
+        find "$d" -type d -exec chmod u+w {} + 2>/dev/null || true
+        rm -rf "$d" || true
+    fi
+}
+
 cleanup() {
-    if [ -n "${WORK:-}" ] && [ -d "${WORK:-}" ]; then
-        rm -rf "$WORK"
-    fi
-    if [ -n "${SCRATCH:-}" ] && [ -d "${SCRATCH:-}" ]; then
-        rm -rf "$SCRATCH"
-    fi
+    cleanup_tree "${WORK:-}"
+    cleanup_tree "${SCRATCH:-}"
 }
 trap cleanup EXIT
 
@@ -103,7 +108,7 @@ patch_regular_tree() {
 retarget_symlinks() {
     local root="$1"
     local hits="$SCRATCH/links"
-    local target new_target mtime f
+    local target new_target mtime f parent_dir parent_mode
     if [ ! -d "$root" ]; then
         return 0
     fi
@@ -118,8 +123,12 @@ retarget_symlinks() {
         new_target="$(printf '%s' "$target" | sed \
             -e "s|${SED_OLD}/|${NEW_PREFIX}/./|g" \
             -e "s|${SED_OLD}|${NEW_PREFIX}/.|g")" || fail "sed failed on symlink $f"
+        parent_dir="$(dirname -- "$f")"
+        parent_mode="$(stat -c %a -- "$parent_dir")" || fail "cannot stat $parent_dir"
+        chmod u+w -- "$parent_dir" || fail "cannot chmod parent dir $parent_dir"
         rm -f -- "$f" || fail "cannot replace symlink $f"
         ln -s -- "$new_target" "$f" || fail "cannot recreate symlink $f"
+        chmod "$parent_mode" -- "$parent_dir" || true
         if [ -n "$mtime" ]; then
             touch -h -d "@$mtime" -- "$f" 2>/dev/null || true
         fi
@@ -132,10 +141,7 @@ regenerate_md5sums() {
     local out="$WORK/DEBIAN/md5sums"
     local f rel hash
     : > "$out" || fail "cannot write md5sums"
-    if [ ! -d "$WORK/data" ]; then
-        return 0
-    fi
-    (cd "$WORK" && find data -type f -print0 | sort -z) > "$SCRATCH/files" \
+    (cd "$WORK" && find . -path ./DEBIAN -prune -o -type f -print0 | sort -z) > "$SCRATCH/files" \
         || fail "find failed listing payload"
     while IFS= read -r -d '' f; do
         rel="${f#./}"
@@ -162,7 +168,37 @@ deb_needs_patch() {
     case "$ctrl_dump" in
         *"$OLD_PREFIX"*) return 0 ;;
     esac
+    # Content scan: old-prefix strings inside payload files (streaming;
+    # pipefail disabled in this subshell since dpkg-deb -I already
+    # established integrity and extraction failures abort later).
+    if (set +o pipefail; dpkg-deb --fsys-tarfile "$deb" 2>/dev/null \
+        | tar -xOf - 2>/dev/null | grep -a -q -m 1 -F -- "$OLD_PREFIX"); then
+        return 0
+    fi
+    # Symlink targets appear only in the verbose listing.
+    if (set +o pipefail; dpkg-deb --fsys-tarfile "$deb" 2>/dev/null \
+        | tar tvf - 2>/dev/null | grep -q -F -- "$OLD_PREFIX"); then
+        return 0
+    fi
     return 1
+}
+
+# pick_tmp_base: $TMPDIR when set and writable, else $PREFIX/tmp for the
+# installed libexec/cove layout, else /tmp.
+pick_tmp_base() {
+    if [ -n "${TMPDIR:-}" ] && [ -d "$TMPDIR" ] && [ -w "$TMPDIR" ]; then
+        printf '%s\n' "$TMPDIR"
+        return 0
+    fi
+    if [ "$(basename -- "${SCRIPT_DIR:-}")" = "cove" ] \
+        && [ "$(basename -- "$(dirname -- "${SCRIPT_DIR:-}")")" = "libexec" ]; then
+        local d="${PREFIX_DIR:-}/tmp"
+        if mkdir -p "$d" 2>/dev/null && [ -w "$d" ]; then
+            printf '%s\n' "$d"
+            return 0
+        fi
+    fi
+    printf '%s\n' /tmp
 }
 
 patch_one_deb() {
@@ -175,9 +211,11 @@ patch_one_deb() {
         return 0
     fi
 
-    WORK="$(mktemp -d "${TMPDIR:-/tmp}/cove-patch-deb.XXXXXX")" \
+    local tmp_base
+    tmp_base="$(pick_tmp_base)"
+    WORK="$(mktemp -d "$tmp_base/cove-patch-deb.XXXXXX")" \
         || fail "cannot create work directory"
-    SCRATCH="$(mktemp -d "${TMPDIR:-/tmp}/cove-patch-scratch.XXXXXX")" \
+    SCRATCH="$(mktemp -d "$tmp_base/cove-patch-scratch.XXXXXX")" \
         || fail "cannot create scratch directory"
 
     dpkg-deb -e "$deb" "$WORK/DEBIAN" >/dev/null 2>&1 \
@@ -188,11 +226,23 @@ patch_one_deb() {
     old_rel="${OLD_PREFIX#/}"
     new_rel="${NEW_PREFIX#/}"
     if [ -d "$WORK/$old_rel" ]; then
+        if [ -e "$WORK/$new_rel" ]; then
+            fail "deb contains both old and new prefix trees; refusing to guess merge"
+        fi
         mv -- "$WORK/$old_rel" "$WORK/$new_rel" || fail "cannot rename payload tree"
     fi
 
-    patch_regular_tree "$WORK/data"
-    retarget_symlinks "$WORK/data"
+    # Patch every payload root (all top-level dirs except DEBIAN).
+    local root
+    for root in "$WORK"/*/; do
+        [ -d "$root" ] || continue
+        root="${root%/}"
+        case "$root" in
+            "$WORK/DEBIAN") continue ;;
+        esac
+        patch_regular_tree "$root"
+        retarget_symlinks "$root"
+    done
 
     patch_regular_tree "$WORK/DEBIAN" skip-md5sums
     if [ -f "$WORK/DEBIAN/md5sums" ]; then
@@ -201,12 +251,12 @@ patch_one_deb() {
 
     # Residual scan: nothing may still reference the old prefix.
     local residual=""
-    if [ -d "$WORK/data" ]; then
-        residual="$(grep -rl -- "$OLD_PREFIX" "$WORK/data" 2>/dev/null || true)"
-    fi
-    if [ -z "$residual" ] && [ -d "$WORK/DEBIAN" ]; then
-        residual="$(grep -rl -- "$OLD_PREFIX" "$WORK/DEBIAN" 2>/dev/null || true)"
-    fi
+    for root in "$WORK"/*/; do
+        [ -d "$root" ] || continue
+        if [ -z "$residual" ]; then
+            residual="$(grep -rl -- "$OLD_PREFIX" "${root%/}" 2>/dev/null || true)"
+        fi
+    done
     if [ -n "$residual" ]; then
         fail "old prefix remains in: $(printf '%s' "$residual" | head -n 1)"
     fi
@@ -234,10 +284,15 @@ patch_one_deb() {
     case "$members" in
         *"$OLD_PREFIX"*) fail "rebuilt deb still references old prefix" ;;
     esac
+    if (set +o pipefail; dpkg-deb --fsys-tarfile "$tmpdeb" 2>/dev/null \
+        | tar tvf - 2>/dev/null | grep -q -F -- "$OLD_PREFIX"); then
+        fail "rebuilt deb still references old prefix (symlink target?)"
+    fi
     chmod "$orig_mode" -- "$tmpdeb" || fail "cannot restore deb mode"
     mv -f -- "$tmpdeb" "$deb" || fail "cannot replace deb"
 
-    rm -rf "$WORK" "$SCRATCH"
+    cleanup_tree "$WORK"
+    cleanup_tree "$SCRATCH"
     WORK=""
     SCRATCH=""
     echo "cove-patch-deb: patched $deb" >&2
