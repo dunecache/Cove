@@ -1,0 +1,260 @@
+#!/data/data/com.cove/files/usr/bin/bash
+# COVE_PATCHER_VERSION=1
+# Cove client-side deb patcher: rewrites a stock Termux .deb for the
+# com.cove prefix before dpkg unpacks it (rename tar payload tree,
+# length-preserving content/symlink/DEBIAN patch, rebuild, atomic replace).
+#
+# Usage:
+#   cove-patch-deb.sh --apt-hook   # deb paths on stdin, one per line
+#   cove-patch-deb.sh <deb>...     # patch deb files in place
+#
+# Env overrides (used by host tests):
+#   COVE_OLD_PREFIX  (default /data/data/com.termux)
+#   COVE_NEW_PREFIX  (default /data/data/com.cove)
+#   COVE_TOOL_PATH   (dir prepended to PATH; default: <prefix>/bin
+#                     derived from this script's real location)
+set -eu
+set -o pipefail
+
+OLD_PREFIX="${COVE_OLD_PREFIX:-/data/data/com.termux}"
+NEW_PREFIX="${COVE_NEW_PREFIX:-/data/data/com.cove}"
+
+# Tool lookup: prefer the Cove prefix's bin (script lives in
+# $PREFIX/libexec/cove/), unless the caller pinned COVE_TOOL_PATH.
+if [ -n "${COVE_TOOL_PATH:-}" ]; then
+    PATH="$COVE_TOOL_PATH:$PATH"
+else
+    SCRIPT_PATH="$(readlink -f -- "$0")"
+    SCRIPT_DIR="$(dirname -- "$SCRIPT_PATH")"
+    PREFIX_DIR="$(dirname -- "$(dirname -- "$SCRIPT_DIR")")"
+    PATH="$PREFIX_DIR/bin:$PATH"
+fi
+export PATH
+
+# Regex-escaped old prefix for sed (dots are literal).
+SED_OLD="${OLD_PREFIX//./\\.}"
+
+CURRENT_DEB=""
+WORK=""
+SCRATCH=""
+
+cleanup() {
+    if [ -n "${WORK:-}" ] && [ -d "${WORK:-}" ]; then
+        rm -rf "$WORK"
+    fi
+    if [ -n "${SCRATCH:-}" ] && [ -d "${SCRATCH:-}" ]; then
+        rm -rf "$SCRATCH"
+    fi
+}
+trap cleanup EXIT
+
+fail() {
+    echo "cove-patch-deb: ${CURRENT_DEB:-?}: $1" >&2
+    exit 1
+}
+
+# rewrite_file_in_place <file>: length-preserving sed rewrite through the
+# existing inode (preserves mode + hardlinks), mtime restored afterwards.
+rewrite_file_in_place() {
+    local file="$1"
+    local mode mtime tmp
+    mode="$(stat -c %a -- "$file")"
+    mtime="$(stat -c %Y -- "$file")"
+    if [ ! -w "$file" ]; then
+        chmod u+w -- "$file"
+    fi
+    tmp="$SCRATCH/rewrite-tmp"
+    sed -e "s|${SED_OLD}/|${NEW_PREFIX}/./|g" \
+        -e "s|${SED_OLD}|${NEW_PREFIX}/.|g" \
+        -- "$file" > "$tmp" || fail "sed failed on $file"
+    cat "$tmp" > "$file" || fail "cannot write back $file"
+    chmod "$mode" -- "$file" || fail "cannot restore mode on $file"
+    touch -d "@$mtime" -- "$file" || fail "cannot restore mtime on $file"
+}
+
+# patch_regular_tree <root>: rewrite every regular file under <root> that
+# contains the old prefix. Second arg "skip-md5sums" excludes */md5sums.
+patch_regular_tree() {
+    local root="$1"
+    local skip_md5sums="${2:-}"
+    local hits="$SCRATCH/hits"
+    local grc=0
+    local f
+    if [ ! -d "$root" ]; then
+        return 0
+    fi
+    : > "$hits"
+    grep -rlZ -- "$OLD_PREFIX" "$root" > "$hits" || grc=$?
+    if [ "$grc" -gt 1 ]; then
+        fail "grep failed scanning $root"
+    fi
+    while IFS= read -r -d '' f; do
+        if [ "$skip_md5sums" = "skip-md5sums" ]; then
+            case "$f" in
+                */md5sums) continue ;;
+            esac
+        fi
+        rewrite_file_in_place "$f"
+    done < "$hits"
+}
+
+# retarget_symlinks <root>: rewrite absolute symlink targets containing
+# the old prefix; restore link mtime (best effort).
+retarget_symlinks() {
+    local root="$1"
+    local hits="$SCRATCH/links"
+    local target new_target mtime f
+    if [ ! -d "$root" ]; then
+        return 0
+    fi
+    find "$root" -type l -print0 > "$hits" || fail "find failed scanning $root"
+    while IFS= read -r -d '' f; do
+        target="$(readlink -- "$f")" || continue
+        case "$target" in
+            *"$OLD_PREFIX"*) : ;;
+            *) continue ;;
+        esac
+        mtime="$(find "$f" -maxdepth 0 -printf '%T@' 2>/dev/null | cut -d. -f1)"
+        new_target="$(printf '%s' "$target" | sed \
+            -e "s|${SED_OLD}/|${NEW_PREFIX}/./|g" \
+            -e "s|${SED_OLD}|${NEW_PREFIX}/.|g")" || fail "sed failed on symlink $f"
+        rm -f -- "$f" || fail "cannot replace symlink $f"
+        ln -s -- "$new_target" "$f" || fail "cannot recreate symlink $f"
+        if [ -n "$mtime" ]; then
+            touch -h -d "@$mtime" -- "$f" 2>/dev/null || true
+        fi
+    done < "$hits"
+}
+
+# regenerate_md5sums: (re)write DEBIAN/md5sums over the patched tree in
+# the "hash<two spaces>data/data/com.cove/..." form dpkg uses.
+regenerate_md5sums() {
+    local out="$WORK/DEBIAN/md5sums"
+    local f rel hash
+    : > "$out" || fail "cannot write md5sums"
+    if [ ! -d "$WORK/data" ]; then
+        return 0
+    fi
+    (cd "$WORK" && find data -type f -print0 | sort -z) > "$SCRATCH/files" \
+        || fail "find failed listing payload"
+    while IFS= read -r -d '' f; do
+        rel="${f#./}"
+        hash="$(md5sum -- "$WORK/$rel" | cut -d' ' -f1)" || fail "md5sum failed on $rel"
+        printf '%s  %s\n' "$hash" "$rel" >> "$out" || fail "cannot write md5sums"
+    done < "$SCRATCH/files"
+}
+
+# deb_needs_patch <deb>: true iff payload member names or control
+# contents still reference the old prefix.
+deb_needs_patch() {
+    local deb="$1"
+    local members
+    members="$(dpkg-deb --fsys-tarfile "$deb" 2>/dev/null | tar tf - 2>/dev/null)" \
+        || fail "cannot list deb contents (corrupt .deb?)"
+    case "$members" in
+        *"$OLD_PREFIX"*) return 0 ;;
+    esac
+    # NOTE: capture then substring-match — piping into `grep -q` under
+    # pipefail would report failure via SIGPIPE once grep exits early.
+    local ctrl_dump
+    ctrl_dump="$(dpkg-deb --ctrl-tarfile "$deb" 2>/dev/null | tar -xOf - 2>/dev/null)" \
+        || fail "cannot read control.tar"
+    case "$ctrl_dump" in
+        *"$OLD_PREFIX"*) return 0 ;;
+    esac
+    return 1
+}
+
+patch_one_deb() {
+    local deb="$1"
+    local old_rel new_rel tmpdeb members orig_mode
+    CURRENT_DEB="$deb"
+
+    dpkg-deb -I "$deb" >/dev/null 2>&1 || fail "not a readable .deb"
+    if ! deb_needs_patch "$deb"; then
+        return 0
+    fi
+
+    WORK="$(mktemp -d "${TMPDIR:-/tmp}/cove-patch-deb.XXXXXX")" \
+        || fail "cannot create work directory"
+    SCRATCH="$(mktemp -d "${TMPDIR:-/tmp}/cove-patch-scratch.XXXXXX")" \
+        || fail "cannot create scratch directory"
+
+    dpkg-deb -e "$deb" "$WORK/DEBIAN" >/dev/null 2>&1 \
+        || fail "cannot extract control.tar"
+    dpkg-deb --fsys-tarfile "$deb" | tar -xpf - -C "$WORK" \
+        || fail "cannot extract data.tar (corrupt .deb?)"
+
+    old_rel="${OLD_PREFIX#/}"
+    new_rel="${NEW_PREFIX#/}"
+    if [ -d "$WORK/$old_rel" ]; then
+        mv -- "$WORK/$old_rel" "$WORK/$new_rel" || fail "cannot rename payload tree"
+    fi
+
+    patch_regular_tree "$WORK/data"
+    retarget_symlinks "$WORK/data"
+
+    patch_regular_tree "$WORK/DEBIAN" skip-md5sums
+    if [ -f "$WORK/DEBIAN/md5sums" ]; then
+        regenerate_md5sums
+    fi
+
+    # Residual scan: nothing may still reference the old prefix.
+    local residual=""
+    if [ -d "$WORK/data" ]; then
+        residual="$(grep -rl -- "$OLD_PREFIX" "$WORK/data" 2>/dev/null || true)"
+    fi
+    if [ -z "$residual" ] && [ -d "$WORK/DEBIAN" ]; then
+        residual="$(grep -rl -- "$OLD_PREFIX" "$WORK/DEBIAN" 2>/dev/null || true)"
+    fi
+    if [ -n "$residual" ]; then
+        fail "old prefix remains in: $(printf '%s' "$residual" | head -n 1)"
+    fi
+
+    orig_mode="$(stat -c %a -- "$deb")"
+    tmpdeb="$(mktemp "$(dirname -- "$deb")/.cove-patch.XXXXXX")" \
+        || fail "cannot create temp deb in deb directory"
+    rm -f -- "$tmpdeb" || fail "cannot clear temp deb path"
+    dpkg-deb --build -Zxz "$WORK" "$tmpdeb" >/dev/null 2>&1 \
+        || fail "dpkg-deb --build failed"
+    dpkg-deb -I "$tmpdeb" >/dev/null 2>&1 || fail "rebuilt deb does not parse"
+    members="$(dpkg-deb --fsys-tarfile "$tmpdeb" 2>/dev/null | tar tf - 2>/dev/null)" \
+        || fail "cannot list rebuilt deb"
+    case "$members" in
+        *"$OLD_PREFIX"*) fail "rebuilt deb still references old prefix" ;;
+    esac
+    chmod "$orig_mode" -- "$tmpdeb" || fail "cannot restore deb mode"
+    mv -f -- "$tmpdeb" "$deb" || fail "cannot replace deb"
+
+    rm -rf "$WORK" "$SCRATCH"
+    WORK=""
+    SCRATCH=""
+    echo "cove-patch-deb: patched $deb" >&2
+}
+
+main() {
+    local debs=()
+    local line
+    if [ "${1:-}" = "--apt-hook" ]; then
+        while IFS= read -r line || [ -n "$line" ]; do
+            if [ -n "$line" ]; then
+                debs+=("$line")
+            fi
+        done
+    else
+        debs=("$@")
+    fi
+    if [ "${#debs[@]}" -eq 0 ]; then
+        if [ "${1:-}" = "--apt-hook" ]; then
+            return 0
+        fi
+        echo "usage: cove-patch-deb.sh [--apt-hook] <deb>..." >&2
+        return 2
+    fi
+    local deb
+    for deb in "${debs[@]}"; do
+        patch_one_deb "$deb"
+    done
+}
+
+main "$@"

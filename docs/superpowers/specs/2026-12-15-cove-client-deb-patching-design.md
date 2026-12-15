@@ -278,11 +278,13 @@ no new steps.
 
 ### Accepted limitations
 
-- Payloads containing device nodes fail tar extraction as the app
-  uid (`mknod` not permitted) and abort the transaction safely; no
-  such payload is known in Termux repos (regular files, dirs, fifos,
-  symlinks, hardlinks are covered; fifos are excluded from content
-  patching by `-type f` selection).
+- Payloads containing device nodes or hardlinks fail tar extraction
+  as the app uid (`mknod`/`link` are denied sandbox-wide on Android —
+  verified on-device 2026-12-15, and stock `dpkg` fails identically)
+  and abort the transaction safely. No such payload is known in
+  Termux repos (bash/busybox sampled: zero hardlink members);
+  regular files, dirs, fifos, and symlinks are covered (fifos are
+  excluded from content patching by `-type f` selection).
 - Byte-scan patching cannot see old-prefix strings inside compressed
   or encoded payloads nested in a file (e.g. a jar/zip embedded in a
   package). The installed-tree grep in acceptance checks is how such
