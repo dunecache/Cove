@@ -1,6 +1,7 @@
 package com.termux.app;
 
 import android.content.Context;
+import android.os.Build;
 import android.system.ErrnoException;
 import android.system.Os;
 
@@ -15,6 +16,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Paths;
 
 /**
  * Installs the client-side deb patcher (an APK asset) into the Cove
@@ -88,6 +91,9 @@ public class CoveDebPatcherInstaller {
         mkdirs(binLink.getParentFile());
 
         writeBytes(scriptFile, scriptBytes);
+        // Owner-executable via java.io first (works under Robolectric's
+        // real-filesystem java.io), then tighten to 0700 via Os on device.
+        scriptFile.setExecutable(true, true);
         try {
             //noinspection OctalInteger
             Os.chmod(scriptFile.getAbsolutePath(), 0700);
@@ -101,10 +107,14 @@ public class CoveDebPatcherInstaller {
         if (lexists(binLink)) {
             binLink.delete();
         }
-        try {
-            Os.symlink(BIN_LINK_TARGET, binLink.getAbsolutePath());
-        } catch (ErrnoException e) {
-            throw new IOException(e);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Files.createSymbolicLink(binLink.toPath(), Paths.get(BIN_LINK_TARGET));
+        } else {
+            try {
+                Os.symlink(BIN_LINK_TARGET, binLink.getAbsolutePath());
+            } catch (ErrnoException e) {
+                throw new IOException(e);
+            }
         }
     }
 
@@ -194,6 +204,9 @@ public class CoveDebPatcherInstaller {
 
     private static String readSymlink(File file) {
         try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                return Files.readSymbolicLink(file.toPath()).toString();
+            }
             return Os.readlink(file.getAbsolutePath());
         } catch (Exception e) {
             return null;
