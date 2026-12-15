@@ -228,6 +228,9 @@ final class TermuxInstaller {
                     // Recreate env file since termux prefix was wiped earlier
                     TermuxShellEnvironment.writeEnvironmentToFile(activity);
 
+                    // Install client-side deb patcher + apt hook into the fresh prefix
+                    CoveDebPatcherInstaller.installIfNeeded(activity);
+
                     activity.runOnUiThread(whenDone);
 
                 } catch (final Exception e) {
