@@ -70,6 +70,11 @@ public class TermuxApplication extends Application {
 
         if (isTermuxFilesDirectoryAccessible) {
             TermuxShellEnvironment.writeEnvironmentToFile(this);
+
+            // Re-assert the client-side deb patcher + apt hook in case the
+            // app was updated over an existing install (background thread,
+            // no-op when already current)
+            new Thread(() -> CoveDebPatcherInstaller.installIfNeeded(this)).start();
         }
     }
 
