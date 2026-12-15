@@ -4,7 +4,6 @@ import android.content.Context;
 import android.system.ErrnoException;
 import android.system.Os;
 
-import com.termux.shared.file.FileUtils;
 import com.termux.shared.logger.Logger;
 import com.termux.shared.termux.TermuxConstants;
 
@@ -84,9 +83,9 @@ public class CoveDebPatcherInstaller {
         File hookFile = new File(prefixDir, HOOK_REL_PATH);
         File binLink = new File(prefixDir, BIN_LINK_REL_PATH);
 
-        FileUtils.createDirectoryFile(scriptFile.getParentFile().getAbsolutePath());
-        FileUtils.createDirectoryFile(hookFile.getParentFile().getAbsolutePath());
-        FileUtils.createDirectoryFile(binLink.getParentFile().getAbsolutePath());
+        mkdirs(scriptFile.getParentFile());
+        mkdirs(hookFile.getParentFile());
+        mkdirs(binLink.getParentFile());
 
         writeBytes(scriptFile, scriptBytes);
         try {
@@ -139,6 +138,12 @@ public class CoveDebPatcherInstaller {
         } catch (Exception e) {
             Logger.logStackTraceWithMessage(LOG_TAG,
                 "Failed to install Cove deb patcher", e);
+        }
+    }
+
+    private static void mkdirs(File dir) throws IOException {
+        if (dir != null && !dir.exists() && !dir.mkdirs() && !dir.exists()) {
+            throw new IOException("Failed to create directory " + dir);
         }
     }
 
